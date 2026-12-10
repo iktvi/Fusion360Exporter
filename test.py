@@ -302,6 +302,44 @@ assert counter.saved == 1, f'expected 1 save when nothing is hidden, got {counte
 assert suffixed == [], f'expected no _all_bodies rename, got {suffixed}'
 print('  visible body: 1 save, no suffixed rename OK')
 
+# --- subfolder-per-model check ---
+print()
+print('checking subfolder_per_model...')
+sf_ctx = Exporter.Ctx(
+    app=App(documents=Documents()),
+    folder=Path('/tmp'),
+    formats=[Exporter.Format.STEP],
+    projects_folders={},
+    use_active_folder=False,
+    unhide_all=Exporter.UnhideAll.YES,
+    save_sketches=False,
+    save_mesh_bodies=False,
+    num_versions=0,
+    export_non_design_files=True,
+    subfolder_per_model=True,
+)
+fc2 = File(
+    name='file4',
+    fileExtension='f3d',
+    versionNumber=3,
+    rootComponent=Component(name='component1', sketches=[]),
+)
+folder4 = Folder(name='folder4', dataFiles=Collection([fc2]), dataFolders=Collection([]))
+fc2.parentFolder = folder4
+g_record_os_replace.reset()
+counter = Exporter.visit_folder(sf_ctx, folder4, None)
+print('subfolder per model:', counter)
+assert counter.saved == 1, f'expected 1 save, got {counter.saved}'
+renames4 = [str(r[1]).replace('\\', '/') for r in g_record_os_replace.renames]
+print('  renames:', renames4)
+assert renames4, 'expected rename paths'
+for path in renames4:
+    # every path must include the model subfolder <folder4>/<file4>/
+    assert '/file4/' in path, f'path must include the model subfolder: {path}'
+    assert path.endswith('file4_v3.step'), f'unexpected path: {path}'
+print('  subfolder-per-model OK')
+
+
 # --- binary STL format check (real file, real temp dir) ---
 print()
 print('checking _write_mesh_body_as_stl binary format...')

@@ -127,6 +127,7 @@ def log_run_config(ctx):
         unhide_all=config['unhide_all'],
         save_sketches=config['save_sketches'],
         save_mesh_bodies=config['save_mesh_bodies'],
+        subfolder_per_model=config['subfolder_per_model'],
         num_versions=config['num_versions'],
         export_non_design_files=config['export_non_design_files'],
         projects=project_count,
@@ -162,6 +163,7 @@ class Ctx(NamedTuple):
     app: adsk.core.Application; folder: Path; formats: List[Format]; projects_folders: Dict[str, List[str]]
     use_active_folder: bool; unhide_all: UnhideAll; save_sketches: bool; num_versions: int; export_non_design_files: bool
     save_mesh_bodies: bool = False
+    subfolder_per_model: bool = False  # keep defaulted so settings saved before this option still load
     def extend(self, other): return self._replace(folder=self.folder / other)
     def to_dict(self):
         d = self._asdict(); d.pop('app'); d['folder'] = str(d['folder']); d['formats'] = [x.value for x in d['formats']]
@@ -345,7 +347,10 @@ def show(item, attr='isLightBulbOn'):
     # Some items can't be changed (eg in externally referenced components),
     # so log and keep going instead of letting one failure stop the document's exports
     try:
-        setattr(item, attr, True)
+        # only write when hidden: each write is a change to the design that Fusion has to process, and most
+        # things are already visible
+        if not getattr(item, attr):
+            setattr(item, attr, True)
     except Exception as e:
         log(f'⚠️ Could not set {attr} on `{getattr(item, "name", item)}`: {e}')
 
@@ -588,6 +593,10 @@ def visit_file(ctx, file, cache):
     fp = get_file_path(file)
     log(f'📄 [{file_counter}] {file.name} v{file.versionNumber} ({fp})')
     counter = Counter()
+
+    # all versions and formats of a model (and its sketches) go together in <folder>/<model name>/
+    if ctx.subfolder_per_model:
+        ctx = ctx.extend(sanitize_filename(file.name))
     if file.fileExtension not in ['f3d', 'f2d']:
         if not ctx.export_non_design_files:
             log(f'  Skipping non-design file')
@@ -847,6 +856,7 @@ class I(StrEnum):
     show_folders = 'show_folders'; projects = 'projects'; unhide_all = 'unhide_all'
     version_count = 'version_count'; all_versions = 'all_versions'; save_sketches = 'save_sketches'
     save_mesh_bodies = 'save_mesh_bodies'
+    subfolder_per_model = 'subfolder_per_model'
     version_separator_is_space = 'version_separator_is_space'; export_non_design_files = 'export_non_design_files'
 
 def populate_data_projects_list(dropdown, show_folders=False, selected=None):
@@ -914,6 +924,7 @@ class ExporterCommandCreatedEventHandler(adsk.core.CommandCreatedEventHandler):
             inputs.itemById(I.version_count).isEnabled = not last_settings.get(I.all_versions, False)
             inputs.addBoolValueInput(I.save_sketches, 'Save Sketches as DXF', True, '', last_settings.get(I.save_sketches, False))
             inputs.addBoolValueInput(I.save_mesh_bodies, 'Save Mesh Bodies as STL', True, '', last_settings.get(I.save_mesh_bodies, False))
+            inputs.addBoolValueInput(I.subfolder_per_model, 'Subfolder Per Model', True, '', last_settings.get(I.subfolder_per_model, False))
             inputs.addBoolValueInput(I.version_separator_is_space, 'Version Separator is Space', True, '', last_settings.get(I.version_separator_is_space, VERSION_SEPARATOR == ' '))
             inputs.addBoolValueInput(I.export_non_design_files, 'Export Non-Design Files', True, '', last_settings.get(I.export_non_design_files, False))
         except: message_box_traceback()
@@ -967,6 +978,7 @@ class ExporterCommandExecuteHandler(adsk.core.CommandEventHandler):
                 I.use_active_folder: iv(I.use_active_folder), I.show_folders: iv(I.show_folders),
                 I.projects: isel(I.projects), I.unhide_all: UNHIDE_ALL_LABEL_TO_VALUE[selected_unhide_all[0]] if selected_unhide_all else UnhideAll.YES.value,
                 I.save_sketches: iv(I.save_sketches), I.save_mesh_bodies: iv(I.save_mesh_bodies),
+                I.subfolder_per_model: iv(I.subfolder_per_model),
                 I.version_count: iv(I.version_count),
                 I.all_versions: iv(I.all_versions),
                 I.version_separator_is_space: iv(I.version_separator_is_space),
@@ -981,6 +993,7 @@ class ExporterCommandExecuteHandler(adsk.core.CommandEventHandler):
                 projects_folders=make_projects_folders(inputs),
                 unhide_all=UnhideAllFromName[UNHIDE_ALL_LABEL_TO_VALUE[selected_unhide_all[0]] if selected_unhide_all else UnhideAll.YES.value], save_sketches=iv(I.save_sketches),
                 save_mesh_bodies=iv(I.save_mesh_bodies),
+                subfolder_per_model=iv(I.subfolder_per_model),
                 num_versions=-1 if iv(I.all_versions) else iv(I.version_count),
                 export_non_design_files=iv(I.export_non_design_files),
             )
