@@ -25,6 +25,7 @@ import gc
 import pickle
 import struct
 import math
+import shutil
 
 # ==================== НАСТРОЙКИ ====================
 overwrite_existing = False
@@ -164,6 +165,7 @@ class Ctx(NamedTuple):
     use_active_folder: bool; unhide_all: UnhideAll; save_sketches: bool; num_versions: int; export_non_design_files: bool
     save_mesh_bodies: bool = False
     subfolder_per_model: bool = False  # keep defaulted so settings saved before this option still load
+    delete_old_versions: bool = False  # keep defaulted so settings saved before this option still load
     def extend(self, other): return self._replace(folder=self.folder / other)
     def to_dict(self):
         d = self._asdict(); d.pop('app'); d['folder'] = str(d['folder']); d['formats'] = [x.value for x in d['formats']]
@@ -429,15 +431,17 @@ def retry_on_error(func, *args, **kwargs):
             log(f'    Attempt {attempt+1} failed, retrying in {delay}s...')
             time.sleep(delay); delay *= 2
 
-def tree_gen(file):
+def tree_gen(folder):
+    # builds the path of the parent folders of `folder` (platform separator),
+    # sanitized the same way visit_folder sanitizes the root folder name
     folders = []
-    df = file
+    df = folder
     while True:
         if not df.parentFolder: break
         folders.append(df.parentFolder.name)
         df = df.parentFolder
     folders.reverse()
-    return '\\'.join(folders)
+    return Path(*(sanitize_filename(name) for name in folders))
 
 # ==================== ЭКСПОРТ ====================
 def export_sketch(ctx, doc, component, sketch, cache):
@@ -585,6 +589,50 @@ def export_drawing(ctx, format, doc, cache):
     if cache is not None: cache.add(str(path))
     return Counter(saved=1)
 
+# ==================== ОЧИСТКА СТАРЫХ ВЕРСИЙ ====================
+# Only files/folders matching this script's own naming pattern are touched —
+# never anything the script didn't create.
+def prune_old_version_files(ctx, base_name, kept_versions, allow_exts):
+    """Delete old-version artifacts of a model left in the export folder.
+
+      - <base_name><sep>v<N>.<ext>  (known export extensions only) -> unlinked
+      - <base_name><sep>v<N>/        (sketch/STL version folders) -> rmtree
+    Kept versions (N in kept_versions) are left alone.
+    """
+    min_kept = min(kept_versions) if kept_versions else None
+    if min_kept is None: return
+    pat_file = re.compile(r'^' + re.escape(base_name) + re.escape(VERSION_SEPARATOR) + r'v(\d+)(?:_all_bodies)?\.([^.]+)$')
+    pat_dir = re.compile(r'^' + re.escape(base_name) + re.escape(VERSION_SEPARATOR) + r'v(\d+)$')
+    if not ctx.folder.exists():
+        return
+    for entry in ctx.folder.iterdir():
+        try:
+            is_file = entry.is_file()
+            is_dir = entry.is_dir()
+        except Exception:
+            continue
+        if is_file:
+            m = pat_file.match(entry.name)
+            if not m: continue
+            n, ext = int(m.group(1)), m.group(2).lower()
+            if n < min_kept and ext in allow_exts:
+                try:
+                    entry.unlink()
+                    log(f'  🗑️ Deleted stale version file {entry.name} (older than kept version v{min_kept})')
+                except Exception as e:
+                    log(f'  ⚠️ Could not delete {entry.name}: {e}')
+            continue
+        if is_dir:
+            m = pat_dir.match(entry.name)
+            if not m: continue
+            n = int(m.group(1))
+            if n < min_kept:
+                try:
+                    shutil.rmtree(entry)
+                    log(f'  🗑️ Deleted stale version folder {entry.name} (older than kept version v{min_kept})')
+                except Exception as e:
+                    log(f'  ⚠️ Could not delete {entry.name}: {e}')
+
 # ==================== ВИЗИТ ФАЙЛОВ ====================
 def visit_file(ctx, file, cache):
     global file_counter, skipped_files, file_errors
@@ -712,15 +760,29 @@ def visit_folder(ctx, folder, cache, recurse=True):
             file_errors.append(f'❌ {fp}/[index {i}]: {str(e)}')
             counter.errored += 1
             continue
+        kept_versions = []
+        cleanup_ok = True
         try:
             for fv in file_versions(file, ctx.num_versions):
                 if exiter.check(): return counter
+                kept_versions.append(fv.versionNumber)
                 counter += visit_file(new_ctx, fv, cache)
         except Exception as e:
             log(f'  ❌ Error visiting {file.name}: {e}')
             skipped_files.append(f'📄 {fp}/{file.name}')
             file_errors.append(f'❌ {fp}/{file.name}: {str(e)}')
             counter.errored += 1
+            cleanup_ok = False
+        # old-version cleanup: only when the model was fully processed — a failed model
+        # must never lose its artifacts
+        if cleanup_ok and ctx.delete_old_versions and kept_versions:
+            base_name = sanitize_filename(file.name)
+            allow_exts = {x.value for x in Format} if file.fileExtension in ('f3d', 'f2d') else {file.fileExtension}
+            model_ctx = new_ctx.extend(base_name) if new_ctx.subfolder_per_model else new_ctx
+            try:
+                prune_old_version_files(model_ctx, base_name, kept_versions, allow_exts)
+            except Exception as e:
+                log(f'  ⚠️ Old-version cleanup failed for {file.name}: {e}')
         if i > 0 and i % gc_interval == 0: gc.collect()
     if show_progress and total > 0: log(f'  ✅ Completed {total} files')
     if recurse:
@@ -829,7 +891,7 @@ def main(ctx):
     try:
         if ctx.use_active_folder:
             root = ctx.app.data.activeFolder
-            counter += visit_folder(ctx.extend(Path(tree_gen(root))), root, cache if use_cache else None)
+            counter += visit_folder(ctx.extend(tree_gen(root)), root, cache if use_cache else None)
         else:
             for pid, fids in ctx.projects_folders.items():
                 if exiter.check(): break
@@ -857,6 +919,7 @@ class I(StrEnum):
     version_count = 'version_count'; all_versions = 'all_versions'; save_sketches = 'save_sketches'
     save_mesh_bodies = 'save_mesh_bodies'
     subfolder_per_model = 'subfolder_per_model'
+    delete_old_versions = 'delete_old_versions'
     version_separator_is_space = 'version_separator_is_space'; export_non_design_files = 'export_non_design_files'
 
 def populate_data_projects_list(dropdown, show_folders=False, selected=None):
@@ -925,6 +988,7 @@ class ExporterCommandCreatedEventHandler(adsk.core.CommandCreatedEventHandler):
             inputs.addBoolValueInput(I.save_sketches, 'Save Sketches as DXF', True, '', last_settings.get(I.save_sketches, False))
             inputs.addBoolValueInput(I.save_mesh_bodies, 'Save Mesh Bodies as STL', True, '', last_settings.get(I.save_mesh_bodies, False))
             inputs.addBoolValueInput(I.subfolder_per_model, 'Subfolder Per Model', True, '', last_settings.get(I.subfolder_per_model, False))
+            inputs.addBoolValueInput(I.delete_old_versions, 'Delete Old Versions', True, '', last_settings.get(I.delete_old_versions, True))
             inputs.addBoolValueInput(I.version_separator_is_space, 'Version Separator is Space', True, '', last_settings.get(I.version_separator_is_space, VERSION_SEPARATOR == ' '))
             inputs.addBoolValueInput(I.export_non_design_files, 'Export Non-Design Files', True, '', last_settings.get(I.export_non_design_files, False))
         except: message_box_traceback()
@@ -979,6 +1043,7 @@ class ExporterCommandExecuteHandler(adsk.core.CommandEventHandler):
                 I.projects: isel(I.projects), I.unhide_all: UNHIDE_ALL_LABEL_TO_VALUE[selected_unhide_all[0]] if selected_unhide_all else UnhideAll.YES.value,
                 I.save_sketches: iv(I.save_sketches), I.save_mesh_bodies: iv(I.save_mesh_bodies),
                 I.subfolder_per_model: iv(I.subfolder_per_model),
+                I.delete_old_versions: iv(I.delete_old_versions),
                 I.version_count: iv(I.version_count),
                 I.all_versions: iv(I.all_versions),
                 I.version_separator_is_space: iv(I.version_separator_is_space),
@@ -994,6 +1059,7 @@ class ExporterCommandExecuteHandler(adsk.core.CommandEventHandler):
                 unhide_all=UnhideAllFromName[UNHIDE_ALL_LABEL_TO_VALUE[selected_unhide_all[0]] if selected_unhide_all else UnhideAll.YES.value], save_sketches=iv(I.save_sketches),
                 save_mesh_bodies=iv(I.save_mesh_bodies),
                 subfolder_per_model=iv(I.subfolder_per_model),
+                delete_old_versions=iv(I.delete_old_versions),
                 num_versions=-1 if iv(I.all_versions) else iv(I.version_count),
                 export_non_design_files=iv(I.export_non_design_files),
             )

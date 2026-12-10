@@ -378,5 +378,140 @@ with tempfile.TemporaryDirectory() as tmpdir:
     assert attr == 0, f'attribute byte count should be 0, got {attr}'
     print('  header OK, triangle count OK, size OK, vertices OK')
 
+# --- tree_gen: portable path separator (upstream 6b328f5) ---
+print()
+print('checking tree_gen...')
+top = Folder(name='Top Level', dataFiles=Collection([]), dataFolders=Collection([]))
+mid = Folder(name='Mid>Folder', dataFiles=Collection([]), dataFolders=Collection([]), parentFolder=top)
+root = Folder(name='Root Folder', dataFiles=Collection([]), dataFolders=Collection([]), parentFolder=mid)
+
+p = Exporter.tree_gen(root)
+assert isinstance(p, Path), f'tree_gen should return a Path, got {type(p)}'
+expected_mid = Exporter.sanitize_filename('Mid>Folder')
+expected_top = Exporter.sanitize_filename('Top Level')
+assert p.parts == (expected_top, expected_mid), f'unexpected parts: {p.parts}'
+for part in p.parts:
+    assert '/' not in part and '\\' not in part, f'part contains a separator: {part!r}'
+print('  parents joined with platform separator, sanitized: OK')
+
+standalone = Folder(name='Standalone', dataFiles=Collection([]), dataFolders=Collection([]))
+p2 = Exporter.tree_gen(standalone)
+assert p2 == Path('.'), f'expected empty path for no parent folders, got {p2}'
+print('  empty parent chain -> empty path OK')
+
+# --- delete_old_versions: stale-version cleanup (unit) ---
+print()
+print('checking delete_old_versions (unit)...')
+
+with tempfile.TemporaryDirectory() as tdir:
+    base = Path(tdir)
+    (base / 'file9_v1.step').write_bytes(b'v1')
+    (base / 'file9_v2.step').write_bytes(b'v2')
+    (base / 'file9_v3.step').write_bytes(b'v3')  # current — kept
+    (base / 'file9_v1.txt').write_bytes(b'unknown ext keep')
+    (base / 'other.step').write_bytes(b'not ours keep')
+    (base / 'file9_v5.step').write_bytes(b'newer than latest keep')
+    old_folder = base / 'file9_v1'
+    os.makedirs(old_folder / 'component1')
+    (old_folder / 'component1' / 'sketch9.dxf').write_bytes(b'old sketch')
+    (base / 'file9_v1_all_bodies.step').write_bytes(b'stale suffixed')
+    (base / 'file9_v3_all_bodies.step').write_bytes(b'kept suffixed')
+    new_folder = base / 'file9_v3'
+    os.makedirs(new_folder / 'component1')
+    (new_folder / 'component1' / 'sketch9.dxf').write_bytes(b'kept sketch')
+
+    ctx0 = Exporter.Ctx(
+        app=App(documents=Documents()), folder=base, formats=[Exporter.Format.STEP],
+        projects_folders={}, use_active_folder=False, unhide_all=Exporter.UnhideAll.YES,
+        save_sketches=False, save_mesh_bodies=False, num_versions=0,
+        export_non_design_files=False, delete_old_versions=True,
+    )
+    Exporter.prune_old_version_files(ctx0, 'file9', [3], {'step'})
+
+    assert not (base / 'file9_v1.step').exists(), 'stale v1 file not deleted'
+    assert not (base / 'file9_v2.step').exists(), 'stale v2 file not deleted'
+    assert (base / 'file9_v3.step').exists(), 'current v3 file deleted!'
+    assert (base / 'file9_v1.txt').exists(), 'unknown-extension file deleted!'
+    assert (base / 'other.step').exists(), 'unrelated file deleted!'
+    assert (base / 'file9_v5.step').exists(), 'newer-than-latest file deleted!'
+    assert not (base / 'file9_v1_all_bodies.step').exists(), 'stale suffixed file not deleted'
+    assert (base / 'file9_v3_all_bodies.step').exists(), 'kept suffixed file deleted!'
+    assert not old_folder.exists(), 'stale version folder not deleted'
+    assert new_folder.exists(), 'current version folder deleted!'
+    print('  unit: stale files/folders deleted; kept/unknown-ext/unrelated/newer untouched OK')
+
+    # space separator variant
+    sep_saved = Exporter.VERSION_SEPARATOR
+    try:
+        Exporter.VERSION_SEPARATOR = ' '
+        (base / 'file9 v1.step').write_bytes(b'space sep')
+        Exporter.prune_old_version_files(ctx0, 'file9', [3], {'step'})
+        assert not (base / 'file9 v1.step').exists(), 'space-separator stale file not deleted'
+        print('  unit: space separator OK')
+    finally:
+        Exporter.VERSION_SEPARATOR = sep_saved
+
+    # empty kept list — no-op
+    (base / 'file9_v1.step').write_bytes(b'v1')
+    Exporter.prune_old_version_files(ctx0, 'file9', [], {'step'})
+    assert (base / 'file9_v1.step').exists(), 'kept=[] should not delete anything'
+    print('  unit: empty kept list is a no-op OK')
+
+# --- delete_old_versions: stale cleanup through the pipeline ---
+print()
+print('checking delete_old_versions (pipeline)...')
+with tempfile.TemporaryDirectory() as tmpdir:
+    sub = Path(tmpdir) / 'folder1'
+    os.makedirs(sub)
+    (sub / 'file1_v1.step').write_bytes(b'old')
+    (sub / 'file1_v2.step').write_bytes(b'old')
+    (sub / 'file1_v3.step').write_bytes(b'kept current')
+    (sub / 'keep_me.step').write_bytes(b'keep')
+    fs_old = sub / 'file1_v1'
+    os.makedirs(fs_old / 'component1')
+    (fs_old / 'component1' / 'sketch1.dxf').write_bytes(b'old sketch')
+    fs_new = sub / 'file1_v3'
+    os.makedirs(fs_new / 'component1')
+    (fs_new / 'component1' / 'sketch1.dxf').write_bytes(b'kept sketch')
+
+    del_ctx = Exporter.Ctx(
+        app=App(documents=Documents()),
+        folder=Path(tmpdir),
+        formats=[Exporter.Format.STEP],
+        projects_folders={},
+        use_active_folder=False,
+        unhide_all=Exporter.UnhideAll.YES,
+        save_sketches=False,
+        save_mesh_bodies=False,
+        num_versions=0,
+        export_non_design_files=True,
+        delete_old_versions=True,
+    )
+    file5 = File(
+        name='file1',
+        fileExtension='f3d',
+        versionNumber=3,
+        rootComponent=Component(name='component1', sketches=[]),
+    )
+    folder5 = Folder(name='folder1', dataFiles=Collection([file5]), dataFolders=Collection([]))
+    file5.parentFolder = folder5
+    g_record_os_replace.reset()
+    # file1_v3.step already exists on disk -> export should be skipped
+    orig_exists = Exporter.output_path_exists
+    Exporter.output_path_exists = Mock(return_value=True)
+    try:
+        del_counter = Exporter.visit_folder(del_ctx, folder5, None)
+    finally:
+        Exporter.output_path_exists = orig_exists
+    print('pipeline delete_old_versions:', del_counter)
+    assert del_counter.skipped == 1 and del_counter.saved == 0, f'unexpected counter: {del_counter}'
+    assert (sub / 'file1_v3.step').exists(), 'current v3 file deleted!'
+    assert not (sub / 'file1_v1.step').exists(), 'stale v1 file kept'
+    assert not (sub / 'file1_v2.step').exists(), 'stale v2 file kept'
+    assert not fs_old.exists(), 'stale sketch folder kept'
+    assert fs_new.exists(), 'current sketch folder deleted!'
+    assert (sub / 'keep_me.step').exists(), 'unrelated file deleted!'
+    print('pipeline delete_old_versions OK')
+
 print()
 print('all checks passed (pipeline counter:', counter, ')')

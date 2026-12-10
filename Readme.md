@@ -33,11 +33,17 @@ Released versions are tagged with `YYYYMMDD.N` and can be found in the [tags pag
 3) Download Open Folder: Uses the current folder in the Data Panel as the starting folder to initiate an export. See [Projects/Folders](#ProjectsFolders)
 4) Projects: Select the projects (or folders) you want to operate on
     * Show Project Folders: Instead of selecting whole projects, you can select specific folders. See [Projects/Folders](#ProjectsFolders)
-5) Unhide All: When checked, it will unhide all components and all bodies (recursively) so that the exported files contain all bodies
+5) Unhide All Bodies: Controls how hidden bodies are handled in the exports. It is a dropdown with three options:
+    * [No] — do not unhide. Only visible bodies are exported (`f3d` always includes hidden bodies, regardless of this setting)
+    * [Yes] — unhide all components and all bodies (recursively) before exporting, so the exported files contain all bodies
+    * [Both] — export the design as-is first, then unhide and save a second set of exports with the `_all_bodies` suffix (eg `model_v3_all_bodies.stp`), only if the component actually has hidden bodies. For `f3d`, the thumbnail is taken while still hidden, so the as-is export happens regardless.
 6) Export Sketches as DXF: Each sketch will get exported as dxf
-7) Versions: Control how many versions are exported. See [Versions](#Versions)
-8) Version Separator Is Space: Controls which character `_` or ` ` (space) is used between the name and version (ie. `name_v42.stl` or `name v42.stl`). Defaults to the original `_` and checking this will use ` ` (space) to better match Fusion.
-9) Export Non-Design Files: If true, all [non-design files](https://help.autodesk.com/view/PLM/ENU/?guid=UG-ATTTAB-ATTACHMENTS) will be exported. Note that only the latest version will be exported and the version number will not be appended.
+7) Save Mesh Bodies as STL: Each mesh body will get exported as a binary `.stl` file. These STLs are written directly from the mesh geometry (not by the Fusion export manager) and are placed next to the sketches, in `<file>_v<N>/<component>/`, as `<mesh body>_v<N>.stl`
+8) Subfolder Per Model: All files for a model — every format, the sketches, the mesh-body STLs, all versions — are placed together in a `<model name>/` subfolder instead of being spread flat across the folder hierarchy
+9) Delete Old Versions (enabled by default): after each model is fully processed, stale artifacts are deleted from the export folder: files matching this script's own pattern `<model>_v<N>.<ext>` (known export extensions only) and sketch/STL version folders `<model>_v<N>/`, for every `N` older than the oldest version this run keeps (the latest, or the latest + the previous `n`). Only files/folders matching that exact naming pattern are touched — anything else is left alone. Old versions of a model are always kept when “Save ALL Versions” is on (there is nothing stale to clean), and a model that errored during the run is never cleaned.
+10) Versions: Control how many versions are exported. See [Versions](#Versions)
+11) Version Separator Is Space: Controls which character `_` or ` ` (space) is used between the name and version (ie. `name_v42.stl` or `name v42.stl`). Defaults to the original `_` and checking this will use ` ` (space) to better match Fusion.
+12) Export Non-Design Files: If true, all [non-design files](https://help.autodesk.com/view/PLM/ENU/?guid=UG-ATTTAB-ATTACHMENTS) will be exported. Note that only the latest version is exported, but the version number is still appended to the file name (eg `drawing_v3.pdf`).
 
 The last run's settings are loaded by default (if they exist). They are stored next to the `Exporter.py` file on your file system in a file called `last_settings.json`. In "My Scripts", you can right-click "Exporter" and then "Open file location" to get there. If you rename projects or folders you will have to reselect those projects.
 
@@ -63,9 +69,9 @@ By default, only the latest version of each file will be exported. You can chang
 
 # Operation
 
-For each document in each selected project, it will check that there is a file named `<export directory>/<project name>/<document name><version separator><version name>.<file extension>` OR that file name with a few compressed/archived suffixes (see the code). If that file does not exist, it will open the document and do an export of it, then close it. If there are multiple formats to export, it will only open the document once. The exported file has it's `Date Modified` attribute (or `mtime`) set to the modified date (time) of the document (see File Time section for additional info).
+For each document in each selected project, it will check that there is a file named `<export directory>/<folder hierarchy>/<document name><version separator>v<version>.<file extension>` OR that file name with a few compressed/archived suffixes (see the code). With `Subfolder Per Model` enabled, that check happens inside the model's `<document name>/` subfolder instead (`<folder hierarchy>/<document name>/<document name>_v<version>.<file extension>`). If that file does not exist — or is stale, see File Time — it will open the document and do an export of it, then close it. If there are multiple formats to export, it will only open the document once. The exported file has its `Date Modified` attribute (or `mtime`) set to the modified date (time) of the document (see File Time section for additional info).
 
-For sketches, it will create a folder hiearchy like `<export directory>/<project name>/<component names ...>/<sketch name>.dxf`.
+For sketches, it will create a folder hierarchy like `<export directory>/<folder hierarchy>/<document name>_v<version>/<component names ...>/<sketch name>.dxf`. Mesh-body STLs are placed alongside the sketches in the same folder, but with the version in the file name (`<mesh body name>_v<version>.stl`). With `Subfolder Per Model` enabled, this hierarchy is placed under `<document name>/` next to the model's export files.
 
 Since document names might have invalid filename characters, we attempt to replace them with spaces. In order to avoid a false collision, if any chars are replaced, the document name will have 8 hexchars of sha256 hash of the original utf-8 encoded document name. Eg `model 1/2 \ * ? <morechars> ||` would be saved as `model 1 2        morechars    _29a6fecc_v1.f3d`
 
@@ -82,7 +88,7 @@ Folders' `mtime` are not handled.
 # Limitations + Known Issues
 
 1) Not sure what other file types are out there (simulation data maybe? etc) but it only handles `.f3d` documents
-2) Only visible bodies are included in exports to all file formats except `f3d`. Use the "Unhide All" option to unhide them before exporting
+2) Hidden bodies are included in `f3d` exports but not in the other formats. Use the "Unhide All Bodies" option: [Yes] unhides everything before exporting, [Both] also writes a separate `_all_bodies` export set
 3) Image renders might cause an error. See [#4](https://github.com/aconz2/Fusion360Exporter/issues/4)
 4) Cloud solves might cause an error. See [#3](https://github.com/aconz2/Fusion360Exporter/issues/3)
 
