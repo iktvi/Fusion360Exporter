@@ -13,6 +13,7 @@ from collections import defaultdict
 import itertools
 import json
 import os
+from contextlib import contextmanager
 from functools import partial
 import zipfile
 import base64
@@ -102,7 +103,7 @@ def init_logging(directory):
     except Exception as e:
         log(f'⚠️ Log cleanup skipped: {e}')
     log_file = directory / '{:%Y_%m_%d_%H_%M}.txt'.format(datetime.now())
-    log_fh = open(log_file, 'w', encoding="utf-8")
+    log_fh = open(log_file, 'a', encoding="utf-8")
     log('=' * 80)
     log(f'🚀 Log started at {datetime.now()}')
     log('=' * 80)
@@ -173,6 +174,18 @@ def set_mtime(path, time):
     ts = timestamp(time)
     if ts is not None:
         os.utime(path, (ts, ts))
+
+@contextmanager
+def atomic_write(dst):
+    # keep the real extension last: Fusion's exporters append their own extension
+    # when the path doesn't already end in one (foo.step.tmp -> foo.step.tmp.stp)
+    tmp = dst.with_name(f'{dst.stem}.tmp{dst.suffix}')
+    try:
+        yield tmp
+        tmp.replace(dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+
 def init_directory(name): Path(name).mkdir(exist_ok=True, parents=True); return Path(name)
 
 def load_last_settings():
@@ -303,13 +316,22 @@ def export_filename(ctx, file, format=None):
     return ctx.folder / f'{sanitize_filename(file.name)}{VERSION_SEPARATOR}v{file.versionNumber}.{ext}'
 
 def design_from_document(document): return adsk.fusion.FusionDocument.cast(document).design
+
+def show(item, attr='isLightBulbOn'):
+    # Some items can't be changed (eg in externally referenced components),
+    # so log and keep going instead of letting one failure stop the document's exports
+    try:
+        setattr(item, attr, True)
+    except Exception as e:
+        log(f'⚠️ Could not set {attr} on `{getattr(item, "name", item)}`: {e}')
+
 def unhide_all_in_document(document): unhide_all_in_component(design_from_document(document).rootComponent)
 def unhide_all_in_component(component):
-    component.isBodiesFolderLightBulbOn = True; component.isSketchFolderLightBulbOn = True
-    for brep in component.bRepBodies: brep.isLightBulbOn = True
-    for body in component.meshBodies: body.isLightBulbOn = True
+    show(component, 'isBodiesFolderLightBulbOn'); show(component, 'isSketchFolderLightBulbOn')
+    for brep in component.bRepBodies: show(brep)
+    for body in component.meshBodies: show(body)
     for occurrence in component.occurrences:
-        occurrence.isLightBulbOn = True; unhide_all_in_component(occurrence.component)
+        show(occurrence); unhide_all_in_component(occurrence.component)
 
 def manage_documents():
     global open_documents
@@ -374,7 +396,8 @@ def export_sketch(ctx, doc, component, sketch, cache):
     if output_path_exists_with_cache(ctx, path, doc.file, cache): return Counter(skipped=1)
     log(f'  Exporting sketch {sketch.name}')
     path.parent.mkdir(exist_ok=True, parents=True)
-    retry_on_error(sketch.saveAsDXF, str(path))
+    with atomic_write(path) as tmp:
+        retry_on_error(sketch.saveAsDXF, str(tmp))
     set_mtime(path, doc.file.dateModified)
     if cache is not None: cache.add(str(path))
     return Counter(saved=1)
@@ -398,18 +421,18 @@ def export_file(ctx, format, doc, cache):
     design = doc.design
     em = design.exportManager
     path.parent.mkdir(exist_ok=True, parents=True)
-    ps = str(path)
-    if format == Format.F3D: opts = em.createFusionArchiveExportOptions(ps)
-    elif format == Format.STL: opts = em.createSTLExportOptions(design.rootComponent, ps)
-    elif format == Format.TMF: opts = em.createC3MFExportOptions(design.rootComponent, ps)
-    elif format == Format.STEP: opts = em.createSTEPExportOptions(ps)
-    elif format == Format.IGES: opts = em.createIGESExportOptions(ps)
-    elif format == Format.SAT: opts = em.createSATExportOptions(ps)
-    elif format == Format.SMT: opts = em.createSMTExportOptions(ps)
-    else: raise Exception(f'Unknown format {format}')
-    if ctx.unhide_all and format != Format.F3D: doc.unhide_all()
-    retry_on_error(em.execute, opts)
-    set_mtime(path, doc.file.dateModified)
+    with atomic_write(path) as tmp:
+        ps = str(tmp)
+        if format == Format.F3D: opts = em.createFusionArchiveExportOptions(ps)
+        elif format == Format.STL: opts = em.createSTLExportOptions(design.rootComponent, ps)
+        elif format == Format.TMF: opts = em.createC3MFExportOptions(design.rootComponent, ps)
+        elif format == Format.STEP: opts = em.createSTEPExportOptions(ps)
+        elif format == Format.IGES: opts = em.createIGESExportOptions(ps)
+        elif format == Format.SAT: opts = em.createSATExportOptions(ps)
+        elif format == Format.SMT: opts = em.createSMTExportOptions(ps)
+        else: raise Exception(f'Unknown format {format}')
+        if ctx.unhide_all and format != Format.F3D: doc.unhide_all()
+        retry_on_error(em.execute, opts)
     if log_saved_paths:
         log(f'    ✅ Saved {path}')
     exported_files.append(str(path))
@@ -422,6 +445,7 @@ def export_file(ctx, format, doc, cache):
                     fh.write(base64.b64decode(thumb))
         except Exception as e:
             log(f'    ⚠️ Thumbnail update skipped: {e}')
+    set_mtime(path, doc.file.dateModified)
     return Counter(saved=1)
 
 def export_file_with_retry(ctx, format, doc, cache):
@@ -438,8 +462,9 @@ def export_drawing(ctx, format, doc, cache):
     drawing = adsk.drawing.Drawing.cast(ctx.app.activeProduct)
     em = drawing.exportManager
     path.parent.mkdir(exist_ok=True, parents=True)
-    opts = em.createPDFExportOptions(str(path))
-    retry_on_error(em.execute, opts)
+    with atomic_write(path) as tmp:
+        opts = em.createPDFExportOptions(str(tmp))
+        retry_on_error(em.execute, opts)
     set_mtime(path, doc.file.dateModified)
     if log_saved_paths:
         log(f'  ✅ Saved {path}')
@@ -466,7 +491,8 @@ def visit_file(ctx, file, cache):
                 counter.skipped += 1
                 return counter
             path.parent.mkdir(exist_ok=True, parents=True)
-            retry_on_error(file.download, str(path), None)
+            with atomic_write(path) as tmp:
+                retry_on_error(file.download, str(tmp), None)
             set_mtime(path, file.dateModified)
             if log_saved_paths:
                 log(f'  ✅ Saved {path}')

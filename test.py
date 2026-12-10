@@ -11,6 +11,7 @@ sys.modules['adsk.fusion'] = Mock()
 
 from typing import List, Any
 from dataclasses import dataclass
+import os
 
 import Exporter
 
@@ -32,6 +33,19 @@ class RecordSetMtimes:
 
 g_record_set_mtimes = RecordSetMtimes()
 Exporter.set_mtime = g_record_set_mtimes.set_mtime
+
+class RecordOsReplace:
+    def __init__(self):
+        self.renames = []
+
+    def replace(self, src, dst):
+        self.renames.append((src, dst))
+
+    def reset(self):
+        self.renames.clear()
+
+g_record_os_replace = RecordOsReplace()
+os.replace = g_record_os_replace.replace
 
 @property
 def LazyDocument_rootComponent(self):
@@ -184,11 +198,15 @@ file1.parentFolder = folder
 
 def run(ctx, folder):
     g_record_set_mtimes.reset()
+    g_record_os_replace.reset()
     counter = Exporter.visit_folder(ctx, folder, None)
     saves = g_record_set_mtimes.saves
-    return counter, saves
+    renames = g_record_os_replace.renames
+    return counter, saves, renames
 
-counter, saves = run(ctx, folder)
+counter, saves, renames = run(ctx, folder)
 print('counter', counter)
 for file in saves:
     print('saved', file)
+for src, dst in renames:
+    print('renamed', src, '->', dst)
