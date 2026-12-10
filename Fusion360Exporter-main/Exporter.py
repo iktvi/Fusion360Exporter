@@ -139,14 +139,34 @@ class Format(Enum):
 FormatFromName = {x.value: x for x in Format}
 DEFAULT_SELECTED_FORMATS = {Format.F3D.value, Format.STEP.value}
 
+class UnhideAll(StrEnum):
+    NO = 'no'     # export only what is visible, don't unhide anything
+    YES = 'yes'   # unhide all bodies in the single export
+    BOTH = 'both' # export twice: once as-is and once (suffixed) with all bodies unhidden
+
+UnhideAllFromName = {x.value: x for x in UnhideAll}
+
+# appended to the version number of the additional export made in UnhideAll.BOTH mode,
+# ie `model_v3_all_bodies.stp` alongside the as-is `model_v3.stp`
+UNHIDDEN_EXPORT_SUFFIX = '_all_bodies'
+
+# (mode, label shown in the UI dropdown)
+UNHIDE_ALL_CHOICES = [
+    (UnhideAll.NO, '[No] Do not unhide'),
+    (UnhideAll.YES, '[Yes] Unhide all bodies in the export'),
+    (UnhideAll.BOTH, '[Both] Also save a separate export with all bodies unhidden (if any are hidden)'),
+]
+UNHIDE_ALL_LABEL_TO_VALUE = {label: mode.value for mode, label in UNHIDE_ALL_CHOICES}
+
 class Ctx(NamedTuple):
     app: adsk.core.Application; folder: Path; formats: List[Format]; projects_folders: Dict[str, List[str]]
-    use_active_folder: bool; unhide_all: bool; save_sketches: bool; num_versions: int; export_non_design_files: bool
+    use_active_folder: bool; unhide_all: UnhideAll; save_sketches: bool; num_versions: int; export_non_design_files: bool
     save_mesh_bodies: bool = False
     def extend(self, other): return self._replace(folder=self.folder / other)
     def to_dict(self):
         d = self._asdict(); d.pop('app'); d['folder'] = str(d['folder']); d['formats'] = [x.value for x in d['formats']]
-        d['projects_folders'] = {k: list(v) for k, v in d['projects_folders'].items()}; return d
+        d['projects_folders'] = {k: list(v) for k, v in d['projects_folders'].items()}; d['unhide_all'] = d['unhide_all'].value
+        return d
     def dumps(self): return json.dumps(self.to_dict(), indent=2)
 
 @dataclass
@@ -315,9 +335,9 @@ def output_path_exists_with_cache(ctx, path, file, cache):
     elif cache is not None: cache.discard(path_str)
     return result
 
-def export_filename(ctx, file, format=None):
+def export_filename(ctx, file, format=None, suffix=''):
     ext = file.fileExtension if format is None else format.value
-    return ctx.folder / f'{sanitize_filename(file.name)}{VERSION_SEPARATOR}v{file.versionNumber}.{ext}'
+    return ctx.folder / f'{sanitize_filename(file.name)}{VERSION_SEPARATOR}v{file.versionNumber}{suffix}.{ext}'
 
 def design_from_document(document): return adsk.fusion.FusionDocument.cast(document).design
 
@@ -330,6 +350,26 @@ def show(item, attr='isLightBulbOn'):
         log(f'⚠️ Could not set {attr} on `{getattr(item, "name", item)}`: {e}')
 
 def unhide_all_in_document(document): unhide_all_in_component(design_from_document(document).rootComponent)
+def is_hidden(item, attr='isLightBulbOn') -> bool:
+    try:
+        return not getattr(item, attr)
+    except Exception:
+        # if the state can't be read (eg externally referenced components), assume hidden so
+        # we still produce the unhidden variant rather than silently dropping hidden bodies
+        log(f'Could not read {attr} on `{getattr(item, "name", item)}`, assuming hidden\n{traceback.format_exc()}')
+        return True
+
+def has_hidden_bodies(component) -> bool:
+    bodies = list(component.bRepBodies) + list(component.meshBodies)
+    if bodies and is_hidden(component, 'isBodiesFolderLightBulbOn'):
+        return True
+    if any(is_hidden(body) for body in bodies):
+        return True
+    for occurrence in component.occurrences:
+        if is_hidden(occurrence) or has_hidden_bodies(occurrence.component):
+            return True
+    return False
+
 def unhide_all_in_component(component):
     show(component, 'isBodiesFolderLightBulbOn'); show(component, 'isSketchFolderLightBulbOn')
     for brep in component.bRepBodies: show(brep)
@@ -481,9 +521,9 @@ def visit_sketches(ctx, doc, component, cache):
         counter += visit_sketches(ctx.extend(sanitize_filename(occ.name)), doc, occ.component, cache)
     return counter
 
-def export_file(ctx, format, doc, cache):
+def export_file(ctx, format, doc, cache, suffix=''):
     global exported_files
-    path = export_filename(ctx, doc.file, format)
+    path = export_filename(ctx, doc.file, format, suffix)
     if output_path_exists_with_cache(ctx, path, doc.file, cache): return Counter(skipped=1)
     doc.open()
     design = doc.design
@@ -499,7 +539,7 @@ def export_file(ctx, format, doc, cache):
         elif format == Format.SAT: opts = em.createSATExportOptions(ps)
         elif format == Format.SMT: opts = em.createSMTExportOptions(ps)
         else: raise Exception(f'Unknown format {format}')
-        if ctx.unhide_all and format != Format.F3D: doc.unhide_all()
+        if ctx.unhide_all == UnhideAll.YES and format != Format.F3D: doc.unhide_all()
         retry_on_error(em.execute, opts)
     if log_saved_paths:
         log(f'    ✅ Saved {path}')
@@ -516,8 +556,8 @@ def export_file(ctx, format, doc, cache):
     set_mtime(path, doc.file.dateModified)
     return Counter(saved=1)
 
-def export_file_with_retry(ctx, format, doc, cache):
-    try: return retry_on_error(export_file, ctx, format, doc, cache)
+def export_file_with_retry(ctx, format, doc, cache, suffix=''):
+    try: return retry_on_error(export_file, ctx, format, doc, cache, suffix)
     except Exception as e:
         log(f'    ❌ Failed: {e}')
         return Counter(errored=1)
@@ -587,13 +627,37 @@ def visit_file(ctx, file, cache):
                 file_errors.append(f'❌ {fp}/{file.name}: {str(e)}')
                 log(traceback.format_exc())
         elif file.fileExtension == 'f3d':
-            for fmt in ctx.formats:
-                if fmt == Format.PDF: continue
-                try: counter += export_file_with_retry(ctx, fmt, doc, cache)
+            formats = [f for f in ctx.formats if f != Format.PDF]
+            non_f3d_formats = [f for f in formats if f != Format.F3D]
+
+            def do_export(format, suffix=''):
+                nonlocal counter
+                try: counter += export_file_with_retry(ctx, format, doc, cache, suffix)
                 except Exception as e:
                     counter.errored += 1
-                    file_errors.append(f'❌ {fp}/{file.name} ({fmt.value}): {str(e)}')
+                    file_errors.append(f'❌ {fp}/{file.name} ({format.value}): {str(e)}')
                     log(traceback.format_exc())
+
+            if ctx.unhide_all == UnhideAll.BOTH and non_f3d_formats:
+                # unhiding is a one-way mutation of the open document, so all as-is exports
+                # (and f3d, which includes hidden bodies and whose thumbnail is taken while
+                # still hidden) must happen before the unhide, then the unhidden variants after
+                for format in formats:
+                    if format == Format.F3D:
+                        do_export(format)
+                for format in non_f3d_formats:
+                    do_export(format)
+                doc.open()
+                # only pay for the unhidden variants when there is actually something hidden
+                if has_hidden_bodies(doc.rootComponent):
+                    doc.unhide_all()
+                    for format in non_f3d_formats:
+                        do_export(format, UNHIDDEN_EXPORT_SUFFIX)
+                else:
+                    log(f'{file.name} v{file.versionNumber} has no hidden bodies, skipping the unhidden export')
+            else:
+                for format in formats:
+                    do_export(format)
     return counter
 
 def file_versions(file, num_versions):
@@ -837,7 +901,13 @@ class ExporterCommandCreatedEventHandler(adsk.core.CommandCreatedEventHandler):
             drop = inputs.addDropDownCommandInput(I.projects, 'Export Projects', adsk.core.DropDownStyles.CheckBoxDropDownStyle)
             populate_data_projects_list(drop, show_folders=show_folders, selected=last_settings.get(I.projects))
             inputs.itemById(I.projects).isEnabled = not use_active
-            inputs.addBoolValueInput(I.unhide_all, 'Unhide All Bodies', True, '', last_settings.get(I.unhide_all, True))
+            unhide_all = last_settings.get(I.unhide_all, UnhideAll.YES.value)
+            if isinstance(unhide_all, bool):
+                # settings saved before the 3-way choice stored a bool
+                unhide_all = UnhideAll.YES.value if unhide_all else UnhideAll.NO.value
+            drop = inputs.addDropDownCommandInput(I.unhide_all, 'Unhide All Bodies', adsk.core.DropDownStyles.TextListDropDownStyle)
+            for mode, label in UNHIDE_ALL_CHOICES:
+                drop.listItems.add(label, mode.value == unhide_all)
             group = inputs.addGroupCommandInput('group_versions', 'Versions')
             group.children.addIntegerSpinnerCommandInput(I.version_count, 'Number of Previous Versions', 0, 2**16-1, 1, last_settings.get(I.version_count, 0))
             group.children.addBoolValueInput(I.all_versions, 'Save ALL Versions', True, '', last_settings.get(I.all_versions, False))
@@ -891,10 +961,11 @@ class ExporterCommandExecuteHandler(adsk.core.CommandEventHandler):
         try:
             inputs = args.command.commandInputs
             iv = partial(input_value, inputs); isel = partial(input_selected, inputs)
+            selected_unhide_all = isel(I.unhide_all)
             save_last_settings({
                 I.directory: iv(I.directory), I.file_types: isel(I.file_types),
                 I.use_active_folder: iv(I.use_active_folder), I.show_folders: iv(I.show_folders),
-                I.projects: isel(I.projects), I.unhide_all: iv(I.unhide_all),
+                I.projects: isel(I.projects), I.unhide_all: UNHIDE_ALL_LABEL_TO_VALUE[selected_unhide_all[0]] if selected_unhide_all else UnhideAll.YES.value,
                 I.save_sketches: iv(I.save_sketches), I.save_mesh_bodies: iv(I.save_mesh_bodies),
                 I.version_count: iv(I.version_count),
                 I.all_versions: iv(I.all_versions),
@@ -908,7 +979,7 @@ class ExporterCommandExecuteHandler(adsk.core.CommandEventHandler):
                 formats=[FormatFromName[x] for x in isel(I.file_types)],
                 use_active_folder=iv(I.use_active_folder),
                 projects_folders=make_projects_folders(inputs),
-                unhide_all=iv(I.unhide_all), save_sketches=iv(I.save_sketches),
+                unhide_all=UnhideAllFromName[UNHIDE_ALL_LABEL_TO_VALUE[selected_unhide_all[0]] if selected_unhide_all else UnhideAll.YES.value], save_sketches=iv(I.save_sketches),
                 save_mesh_bodies=iv(I.save_mesh_bodies),
                 num_versions=-1 if iv(I.all_versions) else iv(I.version_count),
                 export_non_design_files=iv(I.export_non_design_files),

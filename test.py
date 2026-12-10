@@ -92,6 +92,12 @@ class Mesh:
 class MeshBody:
     name: str
     mesh: Mesh
+    isLightBulbOn: bool = True
+
+@dataclass
+class Body:
+    name: str
+    isLightBulbOn: bool = True
 
 @dataclass
 class Component:
@@ -99,6 +105,8 @@ class Component:
     sketches: List[Sketch]
     components: List['Component'] = ()
     meshBodies: List[MeshBody] = ()
+    bRepBodies: List[Body] = ()
+    isBodiesFolderLightBulbOn: bool = True
 
     # I'm not confident about how occurrences actually works, I thought it was
     # the sub-components but not entirely sure
@@ -109,6 +117,7 @@ class Component:
 @dataclass
 class Occurrence:
     component: Component
+    isLightBulbOn: bool = True
 
     @property
     def name(self):
@@ -184,7 +193,7 @@ ctx = Exporter.Ctx(
     formats=[Exporter.Format.F3D, Exporter.Format.STEP],
     projects_folders={},
     use_active_folder=False,
-    unhide_all=True,
+    unhide_all=Exporter.UnhideAll.YES,
     save_sketches=True,
     save_mesh_bodies=True,
     num_versions=-1,
@@ -241,6 +250,57 @@ for file in saves:
     print('saved', file)
 for src, dst in renames:
     print('renamed', src, '->', dst)
+
+# --- BOTH mode checks ---
+print()
+print('checking unhide no/yes/both export logic...')
+from dataclasses import replace
+
+def both_ctx_factory():
+    return Exporter.Ctx(
+        app=App(documents=Documents()),
+        folder=Path('/tmp'),
+        formats=[Exporter.Format.STEP],
+        projects_folders={},
+        use_active_folder=False,
+        unhide_all=Exporter.UnhideAll.BOTH,
+        save_sketches=False,
+        save_mesh_bodies=False,
+        num_versions=0,
+        export_non_design_files=True,
+    )
+
+def both_run(hidden_body_on):
+    both_ctx = both_ctx_factory()
+    body = MeshBody(name='mesh1', mesh=Mesh(nodeCoordinates=[], triangleNodeIndices=[]), isLightBulbOn=hidden_body_on)
+    fc = File(
+        name='file3',
+        fileExtension='f3d',
+        versionNumber=3,
+        rootComponent=Component(name='component1', sketches=[], meshBodies=[body]),
+    )
+    folder3 = Folder(name='folder3', dataFiles=Collection([fc]), dataFolders=Collection([]))
+    fc.parentFolder = folder3
+    g_record_os_replace.reset()
+    counter = Exporter.visit_folder(both_ctx, folder3, None)
+    return counter, g_record_os_replace.renames
+
+# hidden body -> as-is + suffixed export
+counter, renames = both_run(hidden_body_on=False)
+print('hidden body case:', counter)
+assert counter.saved == 2, f'expected 2 saves (as-is + all_bodies), got {counter.saved}'
+suffixed = [r for r in renames if 'all_bodies' in str(r[1])]
+assert len(suffixed) == 1, f'expected one _all_bodies rename, got {suffixed}'
+assert str(suffixed[0][1]).endswith('file3_v3_all_bodies.step'), f'unexpected suffixed name: {suffixed[0][1]}'
+print('  hidden body: 2 saves, one _all_bodies rename OK')
+
+# visible body -> as-is only
+counter, renames = both_run(hidden_body_on=True)
+print('visible body case:', counter)
+suffixed = [r for r in renames if 'all_bodies' in str(r[1])]
+assert counter.saved == 1, f'expected 1 save when nothing is hidden, got {counter.saved}'
+assert suffixed == [], f'expected no _all_bodies rename, got {suffixed}'
+print('  visible body: 1 save, no suffixed rename OK')
 
 # --- binary STL format check (real file, real temp dir) ---
 print()
