@@ -1,0 +1,846 @@
+import adsk.core
+import adsk.drawing
+import adsk.fusion
+import traceback
+from pathlib import Path
+from datetime import datetime, timedelta
+from typing import NamedTuple, List, Set, Dict
+from enum import Enum, StrEnum
+from dataclasses import dataclass
+import hashlib
+import re
+from collections import defaultdict
+import itertools
+import json
+import os
+from functools import partial
+import zipfile
+import base64
+import signal
+import sys
+import time
+from threading import Lock
+import gc
+import pickle
+
+# ==================== НАСТРОЙКИ ====================
+overwrite_existing = False
+cache_enabled = True
+cache_auto_detect = True
+cache_file_name = 'export_cache.pkl'
+force_cache_rebuild = False
+max_retries = 2
+retry_delay = 0.5
+log_retention_days = 7
+log_file_glob = '20??_??_??_??_??.txt'
+show_progress = True
+progress_interval = 50
+gc_interval = 100
+max_open_documents = 10
+update_f3d_thumbnail = False
+log_saved_paths = False
+log_folder_visits = True
+
+# ==================== ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ ====================
+total_files_in_fusion = 0
+processed_files = 0
+skipped_files = []
+skipped_folders = []
+file_errors = []
+folder_errors = []
+count_folder_errors = []
+exported_files = []
+update_existing_file_times = False
+VERSION_SEPARATOR = '_'
+log_file = None
+log_fh = None
+log_lock = Lock()
+file_counter = 0
+open_documents = []
+doc_lock = Lock()
+handlers = []
+project_folders_d = {}
+last_settings_path = Path(__file__).parent / 'last_settings.json'
+
+# ==================== GRACEFUL EXIT ====================
+class GracefulExiter:
+    def __init__(self):
+        self.should_exit = False
+        signal.signal(signal.SIGINT, self.exit_gracefully)
+        signal.signal(signal.SIGTERM, self.exit_gracefully)
+    def exit_gracefully(self, signum, frame):
+        log(f'⚠️ Received signal {signum}, will exit...')
+        self.should_exit = True
+    def check(self):
+        if self.should_exit:
+            log('🛑 Exit requested...')
+            return True
+        return False
+exiter = GracefulExiter()
+
+# ==================== ЛОГИРОВАНИЕ ====================
+def log(*args):
+    message = ' '.join(str(a) for a in args)
+    with log_lock:
+        stream = log_fh if log_fh is not None else sys.stdout
+        if stream is sys.stdout:
+            safe_message = message.encode('ascii', errors='backslashreplace').decode('ascii')
+            stream.write(safe_message + '\n')
+        else:
+            stream.write(message + '\n')
+        if hasattr(stream, 'flush'):
+            stream.flush()
+
+def init_logging(directory):
+    global log_file, log_fh
+    directory.mkdir(exist_ok=True, parents=True)
+    try:
+        cutoff_date = datetime.now() - timedelta(days=log_retention_days)
+        for old_log in directory.glob(log_file_glob):
+            if datetime.fromtimestamp(old_log.stat().st_mtime) < cutoff_date:
+                old_log.unlink()
+    except Exception as e:
+        log(f'⚠️ Log cleanup skipped: {e}')
+    log_file = directory / '{:%Y_%m_%d_%H_%M}.txt'.format(datetime.now())
+    log_fh = open(log_file, 'w', encoding="utf-8")
+    log('=' * 80)
+    log(f'🚀 Log started at {datetime.now()}')
+    log('=' * 80)
+
+def log_json(level, message, **kwargs):
+    entry = {'timestamp': datetime.now().isoformat(), 'level': level, 'message': message, **kwargs}
+    log(json.dumps(entry))
+
+def log_run_config(ctx):
+    config = ctx.to_dict()
+    project_count = len(config['projects_folders'])
+    selected_folders = sum(len(v) for v in config['projects_folders'].values())
+    log_json(
+        'INFO',
+        'Export started',
+        folder=config['folder'],
+        formats=config['formats'],
+        use_active_folder=config['use_active_folder'],
+        unhide_all=config['unhide_all'],
+        save_sketches=config['save_sketches'],
+        num_versions=config['num_versions'],
+        export_non_design_files=config['export_non_design_files'],
+        projects=project_count,
+        selected_folders=selected_folders,
+    )
+
+# ==================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ====================
+class Format(Enum):
+    F3D = 'f3d'; STEP = 'step'; STL = 'stl'; IGES = 'igs'; SAT = 'sat'; SMT = 'smt'; TMF = '3mf'; PDF = 'pdf'
+FormatFromName = {x.value: x for x in Format}
+DEFAULT_SELECTED_FORMATS = {Format.F3D.value, Format.STEP.value}
+
+class Ctx(NamedTuple):
+    app: adsk.core.Application; folder: Path; formats: List[Format]; projects_folders: Dict[str, List[str]]
+    use_active_folder: bool; unhide_all: bool; save_sketches: bool; num_versions: int; export_non_design_files: bool
+    def extend(self, other): return self._replace(folder=self.folder / other)
+    def to_dict(self):
+        d = self._asdict(); d.pop('app'); d['folder'] = str(d['folder']); d['formats'] = [x.value for x in d['formats']]
+        d['projects_folders'] = {k: list(v) for k, v in d['projects_folders'].items()}; return d
+    def dumps(self): return json.dumps(self.to_dict(), indent=2)
+
+@dataclass
+class Counter:
+    saved: int = 0; skipped: int = 0; errored: int = 0
+    def __add__(self, other):
+        return Counter(self.saved + other.saved, self.skipped + other.skipped, self.errored + other.errored)
+    def __iadd__(self, other):
+        self.saved += other.saved; self.skipped += other.skipped; self.errored += other.errored; return self
+
+def sanitize_filename(name):
+    clean = re.sub(r'[:\\/*?<>|"]', ' ', name)
+    if clean == name:
+        return name
+    digest = hashlib.sha256(name.encode('utf-8')).hexdigest()[:8]
+    return f'{clean}_{digest}'
+def timestamp(value):
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if hasattr(value, 'timestamp'):
+        return value.timestamp()
+    try:
+        return float(value)
+    except Exception:
+        return None
+def set_mtime(path, time):
+    ts = timestamp(time)
+    if ts is not None:
+        os.utime(path, (ts, ts))
+def init_directory(name): Path(name).mkdir(exist_ok=True, parents=True); return Path(name)
+
+def load_last_settings():
+    if not last_settings_path.exists(): return {}
+    with open(last_settings_path, encoding='utf-8') as f: return json.load(f)
+def save_last_settings(d):
+    with open(last_settings_path, 'w', encoding='utf-8') as f: json.dump(d, f, indent=2)
+
+def get_cache_path(ctx): return ctx.folder / cache_file_name
+
+def load_cache(ctx):
+    if not cache_enabled or force_cache_rebuild: return None
+    cache_path = get_cache_path(ctx)
+    if not cache_path.exists(): return None
+    try:
+        with open(cache_path, 'rb') as f:
+            cache = pickle.load(f)
+            if isinstance(cache, dict) and cache.get('version') == 1:
+                files_set = cache.get('files')
+                if isinstance(files_set, set):
+                    log(f'📦 Loaded cache with {len(files_set)} files')
+                    return files_set
+    except Exception as e:
+        log(f'⚠️ Cache load failed, rebuilding: {e}')
+    return None
+
+def save_cache(ctx, cache_data):
+    if not cache_enabled: return
+    try:
+        cache = {'version': 1, 'timestamp': datetime.now().isoformat(), 'files': cache_data}
+        with open(get_cache_path(ctx), 'wb') as f: pickle.dump(cache, f)
+        log(f'💾 Saved cache with {len(cache_data)} files')
+    except Exception as e:
+        log(f'⚠️ Cache save failed: {e}')
+
+def count_folder_files(folder, recurse=True):
+    global count_folder_errors
+    count = folder.dataFiles.count
+    if not recurse:
+        return count
+    for i in range(folder.dataFolders.count):
+        try:
+            count += count_folder_files(folder.dataFolders.item(i), recurse=True)
+        except Exception as e:
+            name = "unknown"
+            try: name = folder.dataFolders.item(i).name
+            except Exception: pass
+            count_folder_errors.append(f'⚠️ Cannot access "{name}" in "{folder.name}"')
+            log(count_folder_errors[-1])
+    return count
+
+def count_total_files(ctx):
+    global count_folder_errors
+    count_folder_errors = []
+    total = 0
+    try:
+        if ctx.use_active_folder:
+            total = count_folder_files(ctx.app.data.activeFolder, recurse=True)
+        else:
+            for pid, fids in ctx.projects_folders.items():
+                proj = ctx.app.data.dataProjects.itemById(pid)
+                if fids == []:
+                    total += count_folder_files(proj.rootFolder, recurse=True)
+                else:
+                    for fid in fids:
+                        if fid == proj.rootFolder.id:
+                            total += count_folder_files(proj.rootFolder, recurse=False)
+                            break
+                        for f in proj.rootFolder.dataFolders:
+                            if f.id == fid:
+                                total += count_folder_files(f, recurse=True); break
+    except Exception as e: log(f'⚠️ Error counting: {e}')
+    return total
+
+def get_file_path(file):
+    folders = []
+    df = file
+    while True:
+        if not df.parentFolder: break
+        folders.append(df.parentFolder.name)
+        df = df.parentFolder
+    folders.reverse()
+    return '/'.join(folders)
+
+def get_folder_path(folder):
+    folders = []
+    f = folder
+    while True:
+        if not f.parentFolder: break
+        folders.append(f.parentFolder.name)
+        f = f.parentFolder
+    folders.reverse()
+    return '/'.join(folders) + '/' + folder.name if folders else folder.name
+
+def output_path_exists(path, file):
+    if overwrite_existing:
+        if path.exists(): log(f'    {path} will be overwritten')
+        return False
+    if path.exists():
+        source_mtime = timestamp(file.dateModified)
+        if source_mtime is None:
+            return True
+        local_mtime = path.stat().st_mtime
+        if local_mtime + 1 >= source_mtime:
+            if update_existing_file_times: set_mtime(path, file.dateModified)
+            return True
+        log(f'    {path} is stale and will be refreshed')
+        return False
+    for ext in ['.zip', '.rar', '.gz', '.tar.gz', '.tar.bz2', '.tar.xz']:
+        archive_path = path.with_name(path.name + ext)
+        if archive_path.exists():
+            source_mtime = timestamp(file.dateModified)
+            if source_mtime is None or archive_path.stat().st_mtime + 1 >= source_mtime:
+                return True
+    return False
+
+def output_path_exists_with_cache(ctx, path, file, cache):
+    path_str = str(path)
+    # The cache is only a hint. Always verify the filesystem timestamp so a
+    # deleted or stale export cannot be silently skipped.
+    result = output_path_exists(path, file)
+    if result and cache is not None: cache.add(path_str)
+    elif cache is not None: cache.discard(path_str)
+    return result
+
+def export_filename(ctx, file, format=None):
+    ext = file.fileExtension if format is None else format.value
+    return ctx.folder / f'{sanitize_filename(file.name)}{VERSION_SEPARATOR}v{file.versionNumber}.{ext}'
+
+def design_from_document(document): return adsk.fusion.FusionDocument.cast(document).design
+def unhide_all_in_document(document): unhide_all_in_component(design_from_document(document).rootComponent)
+def unhide_all_in_component(component):
+    component.isBodiesFolderLightBulbOn = True; component.isSketchFolderLightBulbOn = True
+    for brep in component.bRepBodies: brep.isLightBulbOn = True
+    for body in component.meshBodies: body.isLightBulbOn = True
+    for occurrence in component.occurrences:
+        occurrence.isLightBulbOn = True; unhide_all_in_component(occurrence.component)
+
+def manage_documents():
+    global open_documents
+    if max_open_documents == 0: return
+    with doc_lock:
+        while len(open_documents) > max_open_documents:
+            try:
+                doc = open_documents.pop(0)
+                if doc and doc.isValid: doc.close(False)
+            except: pass
+
+class LazyDocument:
+    def __init__(self, ctx, file):
+        self._ctx = ctx; self._document = None; self.file = file; self.unhidden = False
+    def open(self):
+        if self._document is not None: return
+        self._document = retry_on_error(self._ctx.app.documents.open, self.file)
+        self._document.activate()
+        with doc_lock:
+            if self._document not in open_documents:
+                open_documents.append(self._document)
+        manage_documents()
+    def unhide_all(self):
+        if self.unhidden: return
+        unhide_all_in_document(self._document); self.unhidden = True
+    def close(self):
+        if self._document is None: return
+        self._document.close(False)
+        with doc_lock:
+            if self._document in open_documents: open_documents.remove(self._document)
+        self._document = None
+    @property
+    def design(self): return design_from_document(self._document)
+    @property
+    def rootComponent(self): return self.design.rootComponent
+    def __enter__(self): return self
+    def __exit__(self, *args): self.close()
+
+def retry_on_error(func, *args, **kwargs):
+    delay = retry_delay
+    for attempt in range(max_retries):
+        try:
+            return func(*args, **kwargs)
+        except Exception as e:
+            if attempt == max_retries - 1: raise
+            log(f'    Attempt {attempt+1} failed, retrying in {delay}s...')
+            time.sleep(delay); delay *= 2
+
+def tree_gen(file):
+    folders = []
+    df = file
+    while True:
+        if not df.parentFolder: break
+        folders.append(df.parentFolder.name)
+        df = df.parentFolder
+    folders.reverse()
+    return '\\'.join(folders)
+
+# ==================== ЭКСПОРТ ====================
+def export_sketch(ctx, doc, component, sketch, cache):
+    path = ctx.folder / f'{sanitize_filename(sketch.name)}.dxf'
+    if output_path_exists_with_cache(ctx, path, doc.file, cache): return Counter(skipped=1)
+    log(f'  Exporting sketch {sketch.name}')
+    path.parent.mkdir(exist_ok=True, parents=True)
+    retry_on_error(sketch.saveAsDXF, str(path))
+    set_mtime(path, doc.file.dateModified)
+    if cache is not None: cache.add(str(path))
+    return Counter(saved=1)
+
+def visit_sketches(ctx, doc, component, cache):
+    counter = Counter()
+    for sketch in component.sketches:
+        if exiter.check(): return counter
+        try: counter += export_sketch(ctx, doc, component, sketch, cache)
+        except: log(traceback.format_exc()); counter.errored += 1
+    for occ in component.occurrences:
+        if exiter.check(): return counter
+        counter += visit_sketches(ctx.extend(sanitize_filename(occ.name)), doc, occ.component, cache)
+    return counter
+
+def export_file(ctx, format, doc, cache):
+    global exported_files
+    path = export_filename(ctx, doc.file, format)
+    if output_path_exists_with_cache(ctx, path, doc.file, cache): return Counter(skipped=1)
+    doc.open()
+    design = doc.design
+    em = design.exportManager
+    path.parent.mkdir(exist_ok=True, parents=True)
+    ps = str(path)
+    if format == Format.F3D: opts = em.createFusionArchiveExportOptions(ps)
+    elif format == Format.STL: opts = em.createSTLExportOptions(design.rootComponent, ps)
+    elif format == Format.TMF: opts = em.createC3MFExportOptions(design.rootComponent, ps)
+    elif format == Format.STEP: opts = em.createSTEPExportOptions(ps)
+    elif format == Format.IGES: opts = em.createIGESExportOptions(ps)
+    elif format == Format.SAT: opts = em.createSATExportOptions(ps)
+    elif format == Format.SMT: opts = em.createSMTExportOptions(ps)
+    else: raise Exception(f'Unknown format {format}')
+    if ctx.unhide_all and format != Format.F3D: doc.unhide_all()
+    retry_on_error(em.execute, opts)
+    set_mtime(path, doc.file.dateModified)
+    if log_saved_paths:
+        log(f'    ✅ Saved {path}')
+    exported_files.append(str(path))
+    if cache is not None: cache.add(str(path))
+    if format == Format.F3D and update_f3d_thumbnail:
+        try:
+            thumb = design.rootComponent.createThumbnail(256, 256, 'PNG').getAsBase64String()
+            with zipfile.ZipFile(path, 'a') as zf:
+                with zf.open('FusionAssetName[Active]/Previews/small.png', 'w') as fh:
+                    fh.write(base64.b64decode(thumb))
+        except Exception as e:
+            log(f'    ⚠️ Thumbnail update skipped: {e}')
+    return Counter(saved=1)
+
+def export_file_with_retry(ctx, format, doc, cache):
+    try: return retry_on_error(export_file, ctx, format, doc, cache)
+    except Exception as e:
+        log(f'    ❌ Failed: {e}')
+        return Counter(errored=1)
+
+def export_drawing(ctx, format, doc, cache):
+    global exported_files
+    path = export_filename(ctx, doc.file, format)
+    if output_path_exists_with_cache(ctx, path, doc.file, cache): return Counter(skipped=1)
+    doc.open()
+    drawing = adsk.drawing.Drawing.cast(ctx.app.activeProduct)
+    em = drawing.exportManager
+    path.parent.mkdir(exist_ok=True, parents=True)
+    opts = em.createPDFExportOptions(str(path))
+    retry_on_error(em.execute, opts)
+    set_mtime(path, doc.file.dateModified)
+    if log_saved_paths:
+        log(f'  ✅ Saved {path}')
+    exported_files.append(str(path))
+    if cache is not None: cache.add(str(path))
+    return Counter(saved=1)
+
+# ==================== ВИЗИТ ФАЙЛОВ ====================
+def visit_file(ctx, file, cache):
+    global file_counter, skipped_files, file_errors
+    if exiter.check(): return Counter()
+    file_counter += 1
+    fp = get_file_path(file)
+    log(f'📄 [{file_counter}] {file.name} v{file.versionNumber} ({fp})')
+    counter = Counter()
+    if file.fileExtension not in ['f3d', 'f2d']:
+        if not ctx.export_non_design_files:
+            log(f'  Skipping non-design file')
+            counter.skipped += 1
+            return counter
+        try:
+            path = export_filename(ctx, file)
+            if output_path_exists_with_cache(ctx, path, file, cache):
+                counter.skipped += 1
+                return counter
+            path.parent.mkdir(exist_ok=True, parents=True)
+            retry_on_error(file.download, str(path), None)
+            set_mtime(path, file.dateModified)
+            if log_saved_paths:
+                log(f'  ✅ Saved {path}')
+            exported_files.append(str(path))
+            if cache is not None: cache.add(str(path))
+            counter.saved += 1
+        except Exception as e:
+            counter.errored += 1
+            file_errors.append(f'❌ {fp}/{file.name}: {str(e)}')
+            log(traceback.format_exc())
+        return counter
+    with LazyDocument(ctx, file) as doc:
+        if ctx.save_sketches and file.fileExtension != 'f2d':
+            doc.open()
+            sketch_folder = f'{sanitize_filename(file.name)}{VERSION_SEPARATOR}v{file.versionNumber}'
+            counter += visit_sketches(ctx.extend(sketch_folder).extend(sanitize_filename(doc.rootComponent.name)), doc, doc.rootComponent, cache)
+        if file.fileExtension == 'f2d' and Format.PDF in ctx.formats:
+            try: counter += export_drawing(ctx, Format.PDF, doc, cache)
+            except Exception as e:
+                counter.errored += 1
+                file_errors.append(f'❌ {fp}/{file.name}: {str(e)}')
+                log(traceback.format_exc())
+        elif file.fileExtension == 'f3d':
+            for fmt in ctx.formats:
+                if fmt == Format.PDF: continue
+                try: counter += export_file_with_retry(ctx, fmt, doc, cache)
+                except Exception as e:
+                    counter.errored += 1
+                    file_errors.append(f'❌ {fp}/{file.name} ({fmt.value}): {str(e)}')
+                    log(traceback.format_exc())
+    return counter
+
+def file_versions(file, num_versions):
+    if num_versions == 0:
+        yield file
+        return
+    versions = sorted(file.versions, key=lambda x: x.versionNumber, reverse=True)
+    if not versions:
+        yield file
+        return
+    if versions[0].versionNumber != file.versionNumber:
+        raise Exception('Version mismatch')
+    if num_versions == -1: versions = versions[1:]
+    else: versions = versions[1:num_versions+1]
+    yield file
+    prev = file.versionNumber
+    for v in versions:
+        if prev - v.versionNumber != 1: raise Exception('Versions not contiguous')
+        yield v
+        prev = v.versionNumber
+
+# ==================== ОСНОВНАЯ ЛОГИКА ====================
+def visit_folder(ctx, folder, cache, recurse=True):
+    global processed_files, skipped_files, skipped_folders, file_errors, folder_errors
+    if exiter.check(): return Counter()
+    fp = get_folder_path(folder)
+    if log_folder_visits:
+        log(f'📁 Visiting folder {fp}')
+    new_ctx = ctx.extend(sanitize_filename(folder.name))
+    counter = Counter()
+    total = folder.dataFiles.count
+    if show_progress and total > 0: log(f'  Processing {total} files')
+    for i in range(total):
+        if exiter.check(): return counter
+        if show_progress and i > 0 and i % progress_interval == 0:
+            log(f'  Progress: {i}/{total}')
+        try:
+            file = folder.dataFiles.item(i)
+            processed_files += 1
+        except Exception as e:
+            log(f'  ❌ Failed to access file at index {i}: {e}')
+            skipped_files.append(f'📄 [index {i}] in "{fp}"')
+            file_errors.append(f'❌ {fp}/[index {i}]: {str(e)}')
+            counter.errored += 1
+            continue
+        try:
+            for fv in file_versions(file, ctx.num_versions):
+                if exiter.check(): return counter
+                counter += visit_file(new_ctx, fv, cache)
+        except Exception as e:
+            log(f'  ❌ Error visiting {file.name}: {e}')
+            skipped_files.append(f'📄 {fp}/{file.name}')
+            file_errors.append(f'❌ {fp}/{file.name}: {str(e)}')
+            counter.errored += 1
+        if i > 0 and i % gc_interval == 0: gc.collect()
+    if show_progress and total > 0: log(f'  ✅ Completed {total} files')
+    if recurse:
+        for i in range(folder.dataFolders.count):
+            if exiter.check(): return counter
+            try:
+                sub = folder.dataFolders.item(i)
+                counter += visit_folder(new_ctx, sub, cache)
+            except Exception as e:
+                name = "unknown"
+                try: name = folder.dataFolders.item(i).name
+                except: pass
+                log(f'  ❌❌❌ CRITICAL: Failed to access "{name}": {e}')
+                log(f'  ⚠️ ALL FILES IN THIS FOLDER WERE SKIPPED!')
+                skipped_folders.append(f'📁 "{fp}/{name}"')
+                folder_errors.append(f'❌ {fp}/{name}: {str(e)}')
+                counter.errored += 1
+                continue
+    return counter
+
+# ==================== ВЕРИФИКАЦИЯ ====================
+def verify_export(ctx, counter):
+    global total_files_in_fusion, processed_files, skipped_files, skipped_folders, file_errors, folder_errors, count_folder_errors
+    log('')
+    log('=' * 80)
+    log('🔍 VERIFYING EXPORT INTEGRITY...')
+    log('=' * 80)
+    expected = total_files_in_fusion
+    actual = processed_files
+    export_errors = counter.errored > 0 or skipped_files or skipped_folders or file_errors or folder_errors
+    count_warnings = bool(count_folder_errors)
+    log('')
+    log('📊 SUMMARY:')
+    log(f'   Expected: {expected}')
+    log(f'   Processed: {actual}')
+    log(f'   Skipped: {max(expected - actual, 0)}')
+    if actual > expected and count_warnings:
+        log(f'   Note: {actual - expected} file(s) were processed after a pre-scan access warning.')
+    log(f'   Exported: {len(exported_files)}')
+    log(f'   Errors: {counter.errored}')
+    log('')
+    log('=' * 80)
+    if export_errors:
+        log('⚠️⚠️⚠️ WARNING: ERRORS DETECTED!')
+        if count_warnings:
+            log('📋 PRE-SCAN WARNINGS:')
+            for f in count_folder_errors[:20]: log(f'   ⚠️ {f}')
+            if len(count_folder_errors) > 20: log(f'   ... and {len(count_folder_errors)-20} more')
+        if skipped_folders:
+            log('📁 ENTIRE FOLDERS SKIPPED:')
+            for f in skipped_folders: log(f'   ❌ {f}')
+        if skipped_files:
+            log(f'📄 FILES SKIPPED ({len(skipped_files)}):')
+            for f in skipped_files[:20]: log(f'   ⚠️ {f}')
+            if len(skipped_files) > 20: log(f'   ... and {len(skipped_files)-20} more')
+        log('🚨 Your backup is INCOMPLETE! Do NOT delete old backup!')
+        log('🚨 Check skipped items in Fusion 360 and run again.')
+        report = ctx.folder / 'EXPORT_ERROR_REPORT.txt'
+        with open(report, 'w', encoding='utf-8') as f:
+            f.write(f'EXPORT ERROR REPORT\n{datetime.now()}\n{"="*80}\n')
+            f.write(f'Expected: {expected}, Processed: {actual}, Skipped: {max(expected-actual, 0)}\n\n')
+            if count_folder_errors:
+                f.write('PRE-SCAN WARNINGS:\n')
+                for item in count_folder_errors[:50]: f.write(f'{item}\n')
+            if skipped_folders:
+                f.write('FOLDERS SKIPPED:\n')
+                for item in skipped_folders: f.write(f'{item}\n')
+            if skipped_files:
+                f.write('\nFILES SKIPPED:\n')
+                for item in skipped_files[:50]: f.write(f'{item}\n')
+            if file_errors:
+                f.write('\nFILE ERRORS:\n')
+                for item in file_errors[:50]: f.write(f'{item}\n')
+        return False
+    else:
+        if count_warnings:
+            log('📋 PRE-SCAN WARNINGS:')
+            for f in count_folder_errors[:20]: log(f'   ⚠️ {f}')
+            if len(count_folder_errors) > 20: log(f'   ... and {len(count_folder_errors)-20} more')
+            log('ℹ️ Pre-scan count was approximate, but export completed without file skips or errors.')
+        log('✅✅✅ ALL FILES PROCESSED SUCCESSFULLY!')
+        log('✅ Backup is COMPLETE!')
+        return True
+
+# ==================== MAIN ====================
+def main(ctx):
+    global total_files_in_fusion, processed_files, skipped_files, skipped_folders, file_errors, folder_errors, exported_files, file_counter
+    processed_files = 0; skipped_files = []; skipped_folders = []; file_errors = []; folder_errors = []; exported_files = []; file_counter = 0
+    init_directory(ctx.folder)
+    init_logging(ctx.folder)
+    log('📊 Counting files...')
+    total_files_in_fusion = count_total_files(ctx)
+    log(f'📊 Total files: {total_files_in_fusion}')
+    log_run_config(ctx)
+    cache = load_cache(ctx)
+    if cache is None: cache = set(); log('📦 Creating new cache')
+    use_cache = True
+    if cache_auto_detect and cache is not None:
+        try:
+            total = total_files_in_fusion
+            if total > 0 and len(cache) >= total * 0.9:
+                log(f'🔍 Cache has {len(cache)} of ~{total}, keeping cache enabled')
+        except Exception as e:
+            log(f'⚠️ Cache auto-detect skipped: {e}')
+    counter = Counter()
+    try:
+        if ctx.use_active_folder:
+            root = ctx.app.data.activeFolder
+            counter += visit_folder(ctx.extend(Path(tree_gen(root))), root, cache if use_cache else None)
+        else:
+            for pid, fids in ctx.projects_folders.items():
+                if exiter.check(): break
+                proj = ctx.app.data.dataProjects.itemById(pid)
+                if fids == []:
+                    counter += visit_folder(ctx, proj.rootFolder, cache if use_cache else None)
+                elif set(fids) == {proj.rootFolder.id}:
+                    counter += visit_folder(ctx, proj.rootFolder, cache if use_cache else None, recurse=False)
+                else:
+                    for f in proj.rootFolder.dataFolders:
+                        if f.id in fids:
+                            counter += visit_folder(ctx, f, cache if use_cache else None)
+    except Exception as e:
+        log(f'❌ Fatal error: {e}'); log(traceback.format_exc()); counter.errored += 1
+    if use_cache and cache is not None: save_cache(ctx, cache)
+    verify_export(ctx, counter)
+    return counter
+    # ==================== UI ====================
+def message_box_traceback():
+    adsk.core.Application.get().userInterface.messageBox(traceback.format_exc())
+
+class I(StrEnum):
+    directory = 'directory'; file_types = 'file_types'; use_active_folder = 'use_active_folder'
+    show_folders = 'show_folders'; projects = 'projects'; unhide_all = 'unhide_all'
+    version_count = 'version_count'; all_versions = 'all_versions'; save_sketches = 'save_sketches'
+    version_separator_is_space = 'version_separator_is_space'; export_non_design_files = 'export_non_design_files'
+
+def populate_data_projects_list(dropdown, show_folders=False, selected=None):
+    app = adsk.core.Application.get()
+    dropdown.listItems.clear()
+    project_folders_d.clear()
+    if selected is None: selected = []
+    if show_folders:
+        for project in app.data.dataProjects:
+            for folder in itertools.chain([project.rootFolder], project.rootFolder.dataFolders):
+                name = f'{project.name}/{folder.name}'
+                project_folders_d[name] = (project.id, folder.id)
+                dropdown.listItems.add(name, name in selected)
+    else:
+        for project in app.data.dataProjects:
+            project_folders_d[project.name] = (project.id, None)
+            dropdown.listItems.add(project.name, project.name in selected)
+
+class ExporterCommandInputChangedHandler(adsk.core.InputChangedEventHandler):
+    def notify(self, args):
+        try:
+            inputs = args.inputs
+            if args.input.id == I.all_versions:
+                inputs.itemById(I.version_count).isEnabled = not args.input.value
+            elif args.input.id == I.use_active_folder:
+                inputs.itemById(I.projects).isEnabled = not args.input.value
+                inputs.itemById(I.show_folders).isEnabled = not args.input.value
+            elif args.input.id == I.show_folders:
+                populate_data_projects_list(inputs.itemById(I.projects), args.input.value)
+        except: message_box_traceback()
+
+class ExporterCommandCreatedEventHandler(adsk.core.CommandCreatedEventHandler):
+    def notify(self, args):
+        try:
+            cmd = args.command
+            cmd.isExecutedWhenPreEmpted = False
+            onExecute = ExporterCommandExecuteHandler()
+            onDestroy = ExporterCommandDestroyHandler()
+            onInputChanged = ExporterCommandInputChangedHandler()
+            cmd.execute.add(onExecute); cmd.destroy.add(onDestroy); cmd.inputChanged.add(onInputChanged)
+            handlers.extend([onExecute, onDestroy, onInputChanged])
+            inputs = cmd.commandInputs
+            last_settings = load_last_settings()
+            inputs.addStringValueInput(I.directory, 'Directory', last_settings.get(I.directory, str(Path.home() / 'Desktop/Fusion360Export')))
+            drop = inputs.addDropDownCommandInput(I.file_types, 'Export Types', adsk.core.DropDownStyles.CheckBoxDropDownStyle)
+            for fmt in Format: drop.listItems.add(fmt.value, fmt.value in last_settings.get(I.file_types, DEFAULT_SELECTED_FORMATS))
+            use_active = last_settings.get(I.use_active_folder, False)
+            inputs.addBoolValueInput(I.use_active_folder, 'Download Open Folder', True, '', use_active)
+            show_folders = last_settings.get(I.show_folders, False)
+            inputs.addBoolValueInput(I.show_folders, 'Show Project Folders', True, '', show_folders)
+            inputs.itemById(I.show_folders).isEnabled = not use_active
+            drop = inputs.addDropDownCommandInput(I.projects, 'Export Projects', adsk.core.DropDownStyles.CheckBoxDropDownStyle)
+            populate_data_projects_list(drop, show_folders=show_folders, selected=last_settings.get(I.projects))
+            inputs.itemById(I.projects).isEnabled = not use_active
+            inputs.addBoolValueInput(I.unhide_all, 'Unhide All Bodies', True, '', last_settings.get(I.unhide_all, True))
+            group = inputs.addGroupCommandInput('group_versions', 'Versions')
+            group.children.addIntegerSpinnerCommandInput(I.version_count, 'Number of Previous Versions', 0, 2**16-1, 1, last_settings.get(I.version_count, 0))
+            group.children.addBoolValueInput(I.all_versions, 'Save ALL Versions', True, '', last_settings.get(I.all_versions, False))
+            inputs.itemById(I.version_count).isEnabled = not last_settings.get(I.all_versions, False)
+            inputs.addBoolValueInput(I.save_sketches, 'Save Sketches as DXF', True, '', last_settings.get(I.save_sketches, False))
+            inputs.addBoolValueInput(I.version_separator_is_space, 'Version Separator is Space', True, '', last_settings.get(I.version_separator_is_space, VERSION_SEPARATOR == ' '))
+            inputs.addBoolValueInput(I.export_non_design_files, 'Export Non-Design Files', True, '', last_settings.get(I.export_non_design_files, False))
+        except: message_box_traceback()
+
+class ExporterCommandDestroyHandler(adsk.core.CommandEventHandler):
+    def notify(self, args):
+        try: adsk.terminate()
+        except: message_box_traceback()
+
+def selected(inputs): return [it.name for it in inputs if it.isSelected]
+def make_projects_folders(inputs):
+    ret = defaultdict(set)
+    for it in inputs.itemById(I.projects).listItems:
+        if it.isSelected:
+            pid, fid = project_folders_d[it.name]
+            if fid is None: ret[pid] = []
+            else: ret[pid].add(fid)
+    return ret
+
+def run_main(ctx):
+    try:
+        start = time.time()
+        counter = main(ctx)
+        elapsed = time.time() - start
+        has_errors = counter.errored > 0 or skipped_files or skipped_folders
+        if has_errors:
+            summary = f'⚠️ EXPORT WITH ERRORS!\nTime: {elapsed:.1f}s ({elapsed/60:.1f}m)\nSaved: {counter.saved}\nSkipped: {counter.skipped}\nErrors: {counter.errored}\nSkipped folders: {len(skipped_folders)}\nDO NOT DELETE OLD BACKUP!\nLog: {log_file}'
+            log(summary)
+            adsk.core.Application.get().userInterface.messageBox(summary, '⚠️ WARNING')
+        else:
+            summary = f'✅ EXPORT COMPLETE!\nTime: {elapsed:.1f}s ({elapsed/60:.1f}m)\nSaved: {counter.saved}\nSkipped: {counter.skipped}\nErrors: {counter.errored}\nBACKUP IS COMPLETE!\nLog: {log_file}'
+            log(summary)
+            adsk.core.Application.get().userInterface.messageBox(summary, '✅ Success')
+    except:
+        tb = traceback.format_exc()
+        adsk.core.Application.get().userInterface.messageBox(f'❌ Fatal error!\nLog: {log_file}\n\n{tb}')
+    finally:
+        if log_fh: log_fh.close()
+
+def input_value(inputs, name): return inputs.itemById(name).value
+def input_selected(inputs, name): return selected(inputs.itemById(name).listItems)
+
+class ExporterCommandExecuteHandler(adsk.core.CommandEventHandler):
+    def notify(self, args):
+        try:
+            inputs = args.command.commandInputs
+            iv = partial(input_value, inputs); isel = partial(input_selected, inputs)
+            save_last_settings({
+                I.directory: iv(I.directory), I.file_types: isel(I.file_types),
+                I.use_active_folder: iv(I.use_active_folder), I.show_folders: iv(I.show_folders),
+                I.projects: isel(I.projects), I.unhide_all: iv(I.unhide_all),
+                I.save_sketches: iv(I.save_sketches), I.version_count: iv(I.version_count),
+                I.all_versions: iv(I.all_versions),
+                I.version_separator_is_space: iv(I.version_separator_is_space),
+                I.export_non_design_files: iv(I.export_non_design_files),
+            })
+            if iv(I.version_separator_is_space):
+                global VERSION_SEPARATOR; VERSION_SEPARATOR = ' '
+            ctx = Ctx(
+                app=adsk.core.Application.get(), folder=Path(iv(I.directory)),
+                formats=[FormatFromName[x] for x in isel(I.file_types)],
+                use_active_folder=iv(I.use_active_folder),
+                projects_folders=make_projects_folders(inputs),
+                unhide_all=iv(I.unhide_all), save_sketches=iv(I.save_sketches),
+                num_versions=-1 if iv(I.all_versions) else iv(I.version_count),
+                export_non_design_files=iv(I.export_non_design_files),
+            )
+            run_main(ctx)
+        except: message_box_traceback()
+
+def run(context):
+    ui = None
+    try:
+        app = adsk.core.Application.get()
+        ui = app.userInterface
+        cmd_defs = ui.commandDefinitions
+
+        CMD_DEF_ID = 'aconz2_Exporter'
+        cmd_def = cmd_defs.itemById(CMD_DEF_ID)
+        if cmd_def:
+            cmd_def.deleteMe()
+
+        cmd_def = cmd_defs.addButtonDefinition(
+            CMD_DEF_ID,
+            'Export all the things',
+            'Tooltip',
+        )
+
+        cmd_created = ExporterCommandCreatedEventHandler()
+        cmd_def.commandCreated.add(cmd_created)
+        handlers.append(cmd_created)
+
+        cmd_def.execute()
+
+        adsk.autoTerminate(False)
+    except:
+        if ui:
+            ui.messageBox('Failed:\n{}'.format(traceback.format_exc()))
+           
