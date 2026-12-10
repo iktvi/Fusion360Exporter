@@ -457,6 +457,88 @@ with tempfile.TemporaryDirectory() as tdir:
     assert (base / 'file9_v1.step').exists(), 'kept=[] should not delete anything'
     print('  unit: empty kept list is a no-op OK')
 
+# --- delete_old_versions: sibling-version protection (unit) ---
+print()
+print('checking delete_old_versions (sibling protection)...')
+
+with tempfile.TemporaryDirectory() as tdir2:
+    base2 = Path(tdir2)
+    (base2 / 'file9_v1.step').write_bytes(b'v1 sibling')
+    (base2 / 'file9_v2.step').write_bytes(b'v2 stale')
+    (base2 / 'file9_v3.step').write_bytes(b'v3 kept')
+    old_folder2 = base2 / 'file9_v1'
+    os.makedirs(old_folder2)
+    new_folder2 = base2 / 'file9_v3'
+    os.makedirs(new_folder2)
+
+    ctx2 = Exporter.Ctx(
+        app=App(documents=Documents()), folder=base2, formats=[Exporter.Format.STEP],
+        projects_folders={}, use_active_folder=False, unhide_all=Exporter.UnhideAll.YES,
+        save_sketches=False, save_mesh_bodies=False, num_versions=0,
+        export_non_design_files=False, delete_old_versions=True,
+    )
+    Exporter.prune_old_version_files(ctx2, 'file9', [3], {'step'}, protected_versions={1})
+
+    assert (base2 / 'file9_v1.step').exists(), 'sibling v1 file deleted!'
+    assert not (base2 / 'file9_v2.step').exists(), 'stale v2 file not deleted'
+    assert (base2 / 'file9_v3.step').exists(), 'kept v3 file deleted!'
+    assert old_folder2.exists(), 'sibling v1 folder deleted!'
+    assert new_folder2.exists(), 'kept v3 folder deleted!'
+    print('  unit: protected sibling version kept; stale and kept versions handled OK')
+
+# --- sibling_version_numbers helper ---
+print()
+print('checking sibling_version_numbers...')
+sib1 = File(name='Model-A', fileExtension='f3d', versionNumber=2, rootComponent=Component(name='c', sketches=[]))
+sib2 = File(name='Model-A', fileExtension='f3d', versionNumber=1, rootComponent=Component(name='c', sketches=[]))
+sib3 = File(name='other', fileExtension='f3d', versionNumber=2, rootComponent=Component(name='c', sketches=[]))
+sib_folder = Folder(name='folderX', dataFiles=Collection([sib1, sib2, sib3]), dataFolders=Collection([]))
+protected = Exporter.sibling_version_numbers(sib_folder, 'Model-A')
+assert protected == {1, 2}, f'expected {{1, 2}}, got {protected}'
+print('  helper: same-name dataFiles collected, others ignored OK')
+
+# --- delete_old_versions: sibling dataFile protection through the pipeline ---
+print()
+print('checking delete_old_versions (pipeline, sibling versions)...')
+
+with tempfile.TemporaryDirectory() as tmpdir2:
+    sub2 = Path(tmpdir2) / 'folder1'
+    os.makedirs(sub2)
+    (sub2 / 'file1_v1.step').write_bytes(b'v1 sibling')
+    (sub2 / 'file1_v3.step').write_bytes(b'kept current')
+
+    sibling_ctx = Exporter.Ctx(
+        app=App(documents=Documents()),
+        folder=Path(tmpdir2),
+        formats=[Exporter.Format.STEP],
+        projects_folders={},
+        use_active_folder=False,
+        unhide_all=Exporter.UnhideAll.YES,
+        save_sketches=False,
+        save_mesh_bodies=False,
+        num_versions=0,
+        export_non_design_files=True,
+        delete_old_versions=True,
+    )
+    file_cur = File(name='file1', fileExtension='f3d', versionNumber=3,
+                    rootComponent=Component(name='component1', sketches=[]))
+    file_old = File(name='file1', fileExtension='f3d', versionNumber=1,
+                    rootComponent=Component(name='component1', sketches=[]))
+    folder2 = Folder(name='folder1', dataFiles=Collection([file_cur, file_old]), dataFolders=Collection([]))
+    file_cur.parentFolder = folder2
+    file_old.parentFolder = folder2
+    orig_exists2 = Exporter.output_path_exists
+    # everything "already exported" -> exports skipped, cleanup is what we are testing
+    Exporter.output_path_exists = Mock(return_value=True)
+    try:
+        sibling_counter = Exporter.visit_folder(sibling_ctx, folder2, None)
+    finally:
+        Exporter.output_path_exists = orig_exists2
+    print('pipeline sibling-protection:', sibling_counter)
+    assert (sub2 / 'file1_v1.step').exists(), 'sibling v1 file deleted by current-version cleanup!'
+    assert (sub2 / 'file1_v3.step').exists(), 'current v3 file deleted!'
+    print('pipeline sibling-protection OK')
+
 # --- delete_old_versions: stale cleanup through the pipeline ---
 print()
 print('checking delete_old_versions (pipeline)...')

@@ -592,15 +592,39 @@ def export_drawing(ctx, format, doc, cache):
 # ==================== ОЧИСТКА СТАРЫХ ВЕРСИЙ ====================
 # Only files/folders matching this script's own naming pattern are touched —
 # never anything the script didn't create.
-def prune_old_version_files(ctx, base_name, kept_versions, allow_exts):
+def sibling_version_numbers(folder, base_name):
+    """Version numbers of dataFiles in `folder` that share `base_name` with the model.
+
+    Returns None when the folder contents cannot be read reliably, so callers skip
+    cleanup rather than delete artifacts they cannot verify.
+    """
+    try:
+        protected = set()
+        for i in range(folder.dataFiles.count):
+            try:
+                other = folder.dataFiles.item(i)
+                if sanitize_filename(other.name) == base_name:
+                    try:
+                        protected.add(other.versionNumber)
+                    except Exception:
+                        return None
+            except Exception:
+                return None
+        return protected
+    except Exception:
+        return None
+
+def prune_old_version_files(ctx, base_name, kept_versions, allow_exts, protected_versions=None):
     """Delete old-version artifacts of a model left in the export folder.
 
       - <base_name><sep>v<N>.<ext>  (known export extensions only) -> unlinked
       - <base_name><sep>v<N>/        (sketch/STL version folders) -> rmtree
-    Kept versions (N in kept_versions) are left alone.
+    Kept versions (N in kept_versions) and versions in protected_versions
+    (sibling dataFiles still present in the folder) are left alone.
     """
     min_kept = min(kept_versions) if kept_versions else None
     if min_kept is None: return
+    protected = set(protected_versions or ())
     pat_file = re.compile(r'^' + re.escape(base_name) + re.escape(VERSION_SEPARATOR) + r'v(\d+)(?:_all_bodies)?\.([^.]+)$')
     pat_dir = re.compile(r'^' + re.escape(base_name) + re.escape(VERSION_SEPARATOR) + r'v(\d+)$')
     if not ctx.folder.exists():
@@ -615,7 +639,7 @@ def prune_old_version_files(ctx, base_name, kept_versions, allow_exts):
             m = pat_file.match(entry.name)
             if not m: continue
             n, ext = int(m.group(1)), m.group(2).lower()
-            if n < min_kept and ext in allow_exts:
+            if n < min_kept and n not in protected and ext in allow_exts:
                 try:
                     entry.unlink()
                     log(f'  🗑️ Deleted stale version file {entry.name} (older than kept version v{min_kept})')
@@ -626,7 +650,7 @@ def prune_old_version_files(ctx, base_name, kept_versions, allow_exts):
             m = pat_dir.match(entry.name)
             if not m: continue
             n = int(m.group(1))
-            if n < min_kept:
+            if n < min_kept and n not in protected:
                 try:
                     shutil.rmtree(entry)
                     log(f'  🗑️ Deleted stale version folder {entry.name} (older than kept version v{min_kept})')
@@ -779,10 +803,17 @@ def visit_folder(ctx, folder, cache, recurse=True):
             base_name = sanitize_filename(file.name)
             allow_exts = {x.value for x in Format} if file.fileExtension in ('f3d', 'f2d') else {file.fileExtension}
             model_ctx = new_ctx.extend(base_name) if new_ctx.subfolder_per_model else new_ctx
-            try:
-                prune_old_version_files(model_ctx, base_name, kept_versions, allow_exts)
-            except Exception as e:
-                log(f'  ⚠️ Old-version cleanup failed for {file.name}: {e}')
+            # Never delete artifacts of a version that is itself a dataFile still present
+            # in the folder (e.g. Model-A v1 alongside Model-A v2) -- it will be exported
+            # again anyway, so deleting it would just cause a re-download every run.
+            protected = sibling_version_numbers(folder, base_name)
+            if protected is None:
+                log(f'  ⚠️ Skipping old-version cleanup for {file.name}: could not verify sibling versions in "{fp}"')
+            else:
+                try:
+                    prune_old_version_files(model_ctx, base_name, kept_versions, allow_exts, protected)
+                except Exception as e:
+                    log(f'  ⚠️ Old-version cleanup failed for {file.name}: {e}')
         if i > 0 and i % gc_interval == 0: gc.collect()
     if show_progress and total > 0: log(f'  ✅ Completed {total} files')
     if recurse:
