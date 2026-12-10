@@ -23,6 +23,8 @@ import time
 from threading import Lock
 import gc
 import pickle
+import struct
+import math
 
 # ==================== НАСТРОЙКИ ====================
 overwrite_existing = False
@@ -124,6 +126,7 @@ def log_run_config(ctx):
         use_active_folder=config['use_active_folder'],
         unhide_all=config['unhide_all'],
         save_sketches=config['save_sketches'],
+        save_mesh_bodies=config['save_mesh_bodies'],
         num_versions=config['num_versions'],
         export_non_design_files=config['export_non_design_files'],
         projects=project_count,
@@ -139,6 +142,7 @@ DEFAULT_SELECTED_FORMATS = {Format.F3D.value, Format.STEP.value}
 class Ctx(NamedTuple):
     app: adsk.core.Application; folder: Path; formats: List[Format]; projects_folders: Dict[str, List[str]]
     use_active_folder: bool; unhide_all: bool; save_sketches: bool; num_versions: int; export_non_design_files: bool
+    save_mesh_bodies: bool = False
     def extend(self, other): return self._replace(folder=self.folder / other)
     def to_dict(self):
         d = self._asdict(); d.pop('app'); d['folder'] = str(d['folder']); d['formats'] = [x.value for x in d['formats']]
@@ -402,6 +406,70 @@ def export_sketch(ctx, doc, component, sketch, cache):
     if cache is not None: cache.add(str(path))
     return Counter(saved=1)
 
+def _write_mesh_body_as_stl(mesh_body, path):
+    """Write a MeshBody to a binary STL file.
+
+    createSTLExportOptions does not accept a MeshBody as the export entity
+    (it silently produces no file), so we write the STL directly from the
+    mesh geometry. mesh_body.mesh returns a PolygonMesh whose properties are
+    nodeCoordinates (list of Point3D, internal units = cm) and
+    triangleNodeIndices (flat list of vertex indices, 3 per triangle).
+    """
+    mesh = mesh_body.mesh  # adsk.fusion.PolygonMesh
+    coords = mesh.nodeCoordinates
+    tri_idx = mesh.triangleNodeIndices
+
+    # Fusion's internal unit is cm; STL has no unit metadata and the de-facto
+    # convention (FreeCAD, PrusaSlicer, etc.) is mm, so scale by 10.
+    CM_TO_MM = 10.0
+    verts = [(c.x * CM_TO_MM, c.y * CM_TO_MM, c.z * CM_TO_MM) for c in coords]
+    tri_count = len(tri_idx) // 3
+
+    with open(path, 'wb') as f:
+        f.write(b'\x00' * 80)                          # 80-byte header
+        f.write(struct.pack('<I', tri_count))           # triangle count (uint32 LE)
+        for i in range(tri_count):
+            i1 = tri_idx[i * 3]
+            i2 = tri_idx[i * 3 + 1]
+            i3 = tri_idx[i * 3 + 2]
+            p1, p2, p3 = verts[i1], verts[i2], verts[i3]
+            # Face normal via cross product of two edges
+            ux, uy, uz = p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]
+            vx, vy, vz = p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]
+            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            nlen = math.hypot(nx, ny, nz)
+            if nlen > 1e-12:
+                nx, ny, nz = nx / nlen, ny / nlen, nz / nlen
+            f.write(struct.pack('<3f', nx, ny, nz))    # normal
+            f.write(struct.pack('<3f', *p1))           # vertex 1
+            f.write(struct.pack('<3f', *p2))           # vertex 2
+            f.write(struct.pack('<3f', *p3))           # vertex 3
+            f.write(struct.pack('<H', 0))              # attribute byte count
+
+def export_mesh_body(ctx, doc, component, mesh_body, cache):
+    path = ctx.folder / f'{sanitize_filename(mesh_body.name)}{VERSION_SEPARATOR}v{doc.file.versionNumber}.stl'
+    if output_path_exists_with_cache(ctx, path, doc.file, cache): return Counter(skipped=1)
+    log(f'  Exporting mesh body {mesh_body.name} in {component.name}')
+    path.parent.mkdir(exist_ok=True, parents=True)
+    with atomic_write(path) as tmp:
+        _write_mesh_body_as_stl(mesh_body, tmp)
+    set_mtime(path, doc.file.dateModified)
+    if log_saved_paths:
+        log(f'  ✅ Saved {path}')
+    if cache is not None: cache.add(str(path))
+    return Counter(saved=1)
+
+def visit_mesh_bodies(ctx, doc, component, cache):
+    counter = Counter()
+    for mesh_body in component.meshBodies:
+        if exiter.check(): return counter
+        try: counter += export_mesh_body(ctx, doc, component, mesh_body, cache)
+        except Exception: log(traceback.format_exc()); counter.errored += 1
+    for occ in component.occurrences:
+        if exiter.check(): return counter
+        counter += visit_mesh_bodies(ctx.extend(sanitize_filename(occ.name)), doc, occ.component, cache)
+    return counter
+
 def visit_sketches(ctx, doc, component, cache):
     counter = Counter()
     for sketch in component.sketches:
@@ -505,10 +573,13 @@ def visit_file(ctx, file, cache):
             log(traceback.format_exc())
         return counter
     with LazyDocument(ctx, file) as doc:
+        sketch_folder = f'{sanitize_filename(file.name)}{VERSION_SEPARATOR}v{file.versionNumber}'
         if ctx.save_sketches and file.fileExtension != 'f2d':
             doc.open()
-            sketch_folder = f'{sanitize_filename(file.name)}{VERSION_SEPARATOR}v{file.versionNumber}'
             counter += visit_sketches(ctx.extend(sketch_folder).extend(sanitize_filename(doc.rootComponent.name)), doc, doc.rootComponent, cache)
+        if ctx.save_mesh_bodies and file.fileExtension != 'f2d':
+            doc.open()
+            counter += visit_mesh_bodies(ctx.extend(sketch_folder).extend(sanitize_filename(doc.rootComponent.name)), doc, doc.rootComponent, cache)
         if file.fileExtension == 'f2d' and Format.PDF in ctx.formats:
             try: counter += export_drawing(ctx, Format.PDF, doc, cache)
             except Exception as e:
@@ -711,6 +782,7 @@ class I(StrEnum):
     directory = 'directory'; file_types = 'file_types'; use_active_folder = 'use_active_folder'
     show_folders = 'show_folders'; projects = 'projects'; unhide_all = 'unhide_all'
     version_count = 'version_count'; all_versions = 'all_versions'; save_sketches = 'save_sketches'
+    save_mesh_bodies = 'save_mesh_bodies'
     version_separator_is_space = 'version_separator_is_space'; export_non_design_files = 'export_non_design_files'
 
 def populate_data_projects_list(dropdown, show_folders=False, selected=None):
@@ -771,6 +843,7 @@ class ExporterCommandCreatedEventHandler(adsk.core.CommandCreatedEventHandler):
             group.children.addBoolValueInput(I.all_versions, 'Save ALL Versions', True, '', last_settings.get(I.all_versions, False))
             inputs.itemById(I.version_count).isEnabled = not last_settings.get(I.all_versions, False)
             inputs.addBoolValueInput(I.save_sketches, 'Save Sketches as DXF', True, '', last_settings.get(I.save_sketches, False))
+            inputs.addBoolValueInput(I.save_mesh_bodies, 'Save Mesh Bodies as STL', True, '', last_settings.get(I.save_mesh_bodies, False))
             inputs.addBoolValueInput(I.version_separator_is_space, 'Version Separator is Space', True, '', last_settings.get(I.version_separator_is_space, VERSION_SEPARATOR == ' '))
             inputs.addBoolValueInput(I.export_non_design_files, 'Export Non-Design Files', True, '', last_settings.get(I.export_non_design_files, False))
         except: message_box_traceback()
@@ -822,7 +895,8 @@ class ExporterCommandExecuteHandler(adsk.core.CommandEventHandler):
                 I.directory: iv(I.directory), I.file_types: isel(I.file_types),
                 I.use_active_folder: iv(I.use_active_folder), I.show_folders: iv(I.show_folders),
                 I.projects: isel(I.projects), I.unhide_all: iv(I.unhide_all),
-                I.save_sketches: iv(I.save_sketches), I.version_count: iv(I.version_count),
+                I.save_sketches: iv(I.save_sketches), I.save_mesh_bodies: iv(I.save_mesh_bodies),
+                I.version_count: iv(I.version_count),
                 I.all_versions: iv(I.all_versions),
                 I.version_separator_is_space: iv(I.version_separator_is_space),
                 I.export_non_design_files: iv(I.export_non_design_files),
@@ -835,6 +909,7 @@ class ExporterCommandExecuteHandler(adsk.core.CommandEventHandler):
                 use_active_folder=iv(I.use_active_folder),
                 projects_folders=make_projects_folders(inputs),
                 unhide_all=iv(I.unhide_all), save_sketches=iv(I.save_sketches),
+                save_mesh_bodies=iv(I.save_mesh_bodies),
                 num_versions=-1 if iv(I.all_versions) else iv(I.version_count),
                 export_non_design_files=iv(I.export_non_design_files),
             )

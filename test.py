@@ -20,6 +20,10 @@ Exporter.init_directory = Mock()
 Exporter.init_logging = Mock()
 Exporter.output_path_exists = Mock(return_value=False)
 Exporter.unhide_all_in_document = Mock()
+# the STL writer performs a real file write; nop it out in the pipeline test
+# (the binary format is verified separately below with a real temp path)
+_real_stl_writer = Exporter._write_mesh_body_as_stl
+Exporter._write_mesh_body_as_stl = Mock()
 
 class RecordSetMtimes:
     def __init__(self):
@@ -74,10 +78,27 @@ class Sketch:
         pass
 
 @dataclass
+class Point3D:
+    x: float
+    y: float
+    z: float
+
+@dataclass
+class Mesh:
+    nodeCoordinates: List[Point3D]
+    triangleNodeIndices: List[int]
+
+@dataclass
+class MeshBody:
+    name: str
+    mesh: Mesh
+
+@dataclass
 class Component:
     name: str
     sketches: List[Sketch]
     components: List['Component'] = ()
+    meshBodies: List[MeshBody] = ()
 
     # I'm not confident about how occurrences actually works, I thought it was
     # the sub-components but not entirely sure
@@ -165,6 +186,7 @@ ctx = Exporter.Ctx(
     use_active_folder=False,
     unhide_all=True,
     save_sketches=True,
+    save_mesh_bodies=True,
     num_versions=-1,
     export_non_design_files=True,
 )
@@ -183,6 +205,15 @@ file1 = File(
             Component(
                 name='component1a',
                 sketches=[],
+            ),
+        ],
+        meshBodies=[
+            MeshBody(
+                name='mesh1',
+                mesh=Mesh(
+                    nodeCoordinates=[Point3D(0, 0, 0), Point3D(10, 0, 0), Point3D(0, 10, 0)],
+                    triangleNodeIndices=[0, 1, 2],
+                ),
             ),
         ],
     ),
@@ -210,3 +241,44 @@ for file in saves:
     print('saved', file)
 for src, dst in renames:
     print('renamed', src, '->', dst)
+
+# --- binary STL format check (real file, real temp dir) ---
+print()
+print('checking _write_mesh_body_as_stl binary format...')
+import tempfile
+import struct
+
+with tempfile.TemporaryDirectory() as tmpdir:
+    stl_path = Path(tmpdir) / 'check.stl'
+    test_mesh = Mesh(
+        nodeCoordinates=[Point3D(1, 2, 3), Point3D(4, 5, 6), Point3D(7, 8, 9)],
+        triangleNodeIndices=[0, 1, 2, 0, 2, 1, 1, 2, 0],
+    )
+    real_mesh_body = MeshBody(name='check', mesh=test_mesh)
+    _real_stl_writer(real_mesh_body, stl_path)
+
+    data = stl_path.read_bytes()
+    header, count_bytes = data[:80], data[80:84]
+    tri_count = struct.unpack('<I', count_bytes)[0]
+    size = len(data)
+    expected_size = 80 + 4 + tri_count * 50
+
+    assert header == b'\x00' * 80, 'header must be 80 zero bytes'
+    assert tri_count == 3, f'triangle count should be 3, got {tri_count}'
+    assert size == expected_size, f'STL size should be {expected_size}, got {size}'
+    # vertex 1 of triangle 0 in cm (0 -> 10mm later? No: writer converts cm->mm, input is already used as mm-scaled)
+    # input coordinates (1,2,3)->(10,20,30) mm
+    normal = struct.unpack('<3f', data[84:96])
+    v1 = struct.unpack('<3f', data[96:108])
+    v2 = struct.unpack('<3f', data[108:120])
+    v3 = struct.unpack('<3f', data[120:132])
+    assert v1 == (10.0, 20.0, 30.0), f'v1 should be (10,20,30)mm, got {v1}'
+    assert v2 == (40.0, 50.0, 60.0), f'v2 should be (40,50,60)mm, got {v2}'
+    assert v3 == (70.0, 80.0, 90.0), f'v3 should be (70,80,90)mm, got {v3}'
+    # attribute byte count at the end of first triangle must be 2 bytes
+    attr = struct.unpack('<H', data[132:134])[0]
+    assert attr == 0, f'attribute byte count should be 0, got {attr}'
+    print('  header OK, triangle count OK, size OK, vertices OK')
+
+print()
+print('all checks passed (pipeline counter:', counter, ')')
