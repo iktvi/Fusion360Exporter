@@ -599,19 +599,27 @@ def sibling_version_numbers(folder, base_name):
     cleanup rather than delete artifacts they cannot verify.
     """
     try:
+        count = folder.dataFiles.count
+    except Exception as e:
+        log(f'    ⚠️ Could not read dataFiles of "{base_name}": {e}')
+        return None
+    try:
         protected = set()
-        for i in range(folder.dataFiles.count):
+        for i in range(count):
             try:
                 other = folder.dataFiles.item(i)
                 if sanitize_filename(other.name) == base_name:
                     try:
                         protected.add(other.versionNumber)
-                    except Exception:
+                    except Exception as e:
+                        log(f'    ⚠️ Could not read versionNumber of sibling dataFile "{other.name}": {e}')
                         return None
-            except Exception:
+            except Exception as e:
+                log(f'    ⚠️ Could not read dataFile at index {i} of "{base_name}": {e}')
                 return None
         return protected
     except Exception:
+        log(f'    ⚠️ Could not verify sibling versions of "{base_name}": {traceback.format_exc()}')
         return None
 
 def prune_old_version_files(ctx, base_name, kept_versions, allow_exts, protected_versions=None):
