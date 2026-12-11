@@ -41,7 +41,7 @@ show_progress = True
 progress_interval = 50
 gc_interval = 100
 max_open_documents = 10
-update_f3d_thumbnail = False
+update_f3d_thumbnail = True
 log_saved_paths = False
 log_folder_visits = True
 
