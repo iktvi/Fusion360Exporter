@@ -1259,7 +1259,7 @@ def init_logging(directory):
     log_file = directory / '{:%Y_%m_%d_%H_%M}.txt'.format(datetime.now())
     log_fh = open(log_file, 'a', encoding="utf-8")
     log('=' * 80)
-    log(t('log_started', ts=datetime.now()))
+    log(t('log_started', ts=f'{datetime.now():%Y-%m-%d %H:%M}'))
     log('=' * 80)
 
 def log_json(level, message, **kwargs):
@@ -2085,7 +2085,7 @@ def write_orphan_report(ctx):
     for f in orphan_files: files_by_folder[str(Path(f).parent)].append(f)
     dirs_by_folder = defaultdict(list)
     for d in orphan_dirs: dirs_by_folder[str(Path(d).parent)].append(d)
-    lines = [t('orphan_report_title'), f'{datetime.now()}', '=' * 80]
+    lines = [t('orphan_report_title'), f'{datetime.now():%Y-%m-%d %H:%M}', '=' * 80]
     lines.append(t('orphan_report_summary', n=len(orphan_files), m=len(orphan_dirs)))
     lines.append(t('orphan_report_note'))
     lines.append('')
@@ -2151,7 +2151,7 @@ def verify_export(ctx, counter):
         log(t('check_skipped'))
         report = ctx.folder / 'EXPORT_ERROR_REPORT.txt'
         with open(report, 'w', encoding='utf-8') as f:
-            f.write(f'{t("report_title")}\n{datetime.now()}\n{"="*80}\n')
+            f.write(f'{t("report_title")}\n{datetime.now():%Y-%m-%d %H:%M}\n{"="*80}\n')
             f.write(t('report_summary', expected=expected, processed=actual, skipped=max(expected-actual, 0)) + '\n\n')
             if count_folder_errors:
                 f.write(t('report_prescan') + '\n')
