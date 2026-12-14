@@ -595,5 +595,97 @@ with tempfile.TemporaryDirectory() as tmpdir:
     assert (sub / 'keep_me.step').exists(), 'unrelated file deleted!'
     print('pipeline delete_old_versions OK')
 
+# --- find_orphans: backup artifacts without a cloud counterpart (unit) ---
+print()
+print('checking find_orphans (unit)...')
+
+with tempfile.TemporaryDirectory() as tmpdir3:
+    base3 = Path(tmpdir3)
+    visited3 = Path(tmpdir3) / 'folder1'
+    os.makedirs(visited3)
+    unvisited3 = Path(tmpdir3) / 'folder2'
+    os.makedirs(unvisited3)
+    (visited3 / 'file1_v3.step').write_bytes(b'current')
+    (visited3 / 'file1_v1.step').write_bytes(b'stale version')
+    (visited3 / 'file1_v3_all_bodies.step').write_bytes(b'suffixed current')
+    (visited3 / 'file1_v1_all_bodies.step').write_bytes(b'suffixed stale')
+    (visited3 / 'gone_v2.f3d').write_bytes(b'deleted model')
+    (visited3 / 'gone_v2.step').write_bytes(b'deleted model')
+    (visited3 / 'keep_me.step').write_bytes(b'no version pattern')
+    (visited3 / 'notes.txt').write_bytes(b'not an export ext')
+    vdir = visited3 / 'file1_v3'
+    os.makedirs(vdir / 'component1')
+    (vdir / 'component1' / 'sketch1.dxf').write_bytes(b'expected sketch')
+    vdir2 = visited3 / 'gone_v2'
+    os.makedirs(vdir2)
+    (vdir2 / 'sketch2.dxf').write_bytes(b'leftover sketch')
+    (unvisited3 / 'fileX_v1.step').write_bytes(b'folder not visited this run')
+    (base3 / '2026_12_14_09_48.txt').write_bytes(b'log')
+    (base3 / 'export_cache.pkl').write_bytes(b'cache')
+
+    expected3 = {
+        str(visited3 / 'file1_v3.step'),
+        str(visited3 / 'file1_v3_all_bodies.step'),
+        str(vdir / 'component1' / 'sketch1.dxf'),
+    }
+    files3, dirs3 = Exporter.find_orphans(base3, {str(visited3)}, expected3, Exporter.ORPHAN_FILE_EXTS)
+    files3_names = {os.path.basename(f) for f in files3}
+    dirs3_names = {os.path.basename(d) for d in dirs3}
+    assert files3_names == {'file1_v1.step', 'file1_v1_all_bodies.step', 'gone_v2.f3d', 'gone_v2.step'}, \
+        f'unexpected orphan files: {files3_names}'
+    assert dirs3_names == {'gone_v2'}, f'unexpected orphan dirs: {dirs3_names}'
+    print('  unit: stale versions + deleted model + leftover version folder found; '
+          'expected/unvisited/unrelated kept OK')
+
+    # space separator variant
+    sep_saved3 = Exporter.VERSION_SEPARATOR
+    try:
+        Exporter.VERSION_SEPARATOR = ' '
+        (visited3 / 'file5 v1.step').write_bytes(b'space sep orphan')
+        files3b, _ = Exporter.find_orphans(base3, {str(visited3)}, expected3, Exporter.ORPHAN_FILE_EXTS)
+        assert 'file5 v1.step' in {os.path.basename(f) for f in files3b}, 'space-separator orphan not found'
+        print('  unit: space separator OK')
+    finally:
+        Exporter.VERSION_SEPARATOR = sep_saved3
+
+# --- find_orphans through the pipeline: cloud-deleted model detection ---
+print()
+print('checking find_orphans (pipeline)...')
+
+with tempfile.TemporaryDirectory() as tmpdir4:
+    sub4 = Path(tmpdir4) / 'folder1'
+    os.makedirs(sub4)
+    (sub4 / 'file1_v3.step').write_bytes(b'kept current')
+    (sub4 / 'deleted_model_v1.step').write_bytes(b'leftover of a cloud-deleted model')
+
+    orphan_ctx = Exporter.Ctx(
+        app=App(documents=Documents()),
+        folder=Path(tmpdir4),
+        formats=[Exporter.Format.STEP],
+        projects_folders={},
+        use_active_folder=False,
+        unhide_all=Exporter.UnhideAll.YES,
+        save_sketches=False,
+        save_mesh_bodies=False,
+        num_versions=0,
+        export_non_design_files=True,
+    )
+    file_pipe = File(name='file1', fileExtension='f3d', versionNumber=3,
+                     rootComponent=Component(name='component1', sketches=[]))
+    folder_pipe = Folder(name='folder1', dataFiles=Collection([file_pipe]), dataFolders=Collection([]))
+    file_pipe.parentFolder = folder_pipe
+    orig_exists4 = Exporter.output_path_exists
+    # everything "already exported" -> exports skipped, but paths are registered as expected
+    Exporter.output_path_exists = Mock(return_value=True)
+    try:
+        Exporter.visit_folder(orphan_ctx, folder_pipe, None)
+    finally:
+        Exporter.output_path_exists = orig_exists4
+    Exporter.check_orphans(orphan_ctx)
+    names4 = {os.path.basename(f) for f in Exporter.orphan_files}
+    assert 'deleted_model_v1.step' in names4, f'cloud-deleted model leftover not found: {names4}'
+    assert 'file1_v3.step' not in names4, 'current model file reported as orphan!'
+    print('  pipeline find_orphans OK:', sorted(names4))
+
 print()
 print('all checks passed (pipeline counter:', counter, ')')

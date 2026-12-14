@@ -54,6 +54,10 @@ file_errors = []
 folder_errors = []
 count_folder_errors = []
 exported_files = []
+expected_paths = set()
+visited_dirs = set()
+orphan_files = []
+orphan_dirs = []
 update_existing_file_times = False
 VERSION_SEPARATOR = '_'
 log_file = None
@@ -151,6 +155,12 @@ UnhideAllFromName = {x.value: x for x in UnhideAll}
 # appended to the version number of the additional export made in UnhideAll.BOTH mode,
 # ie `model_v3_all_bodies.stp` alongside the as-is `model_v3.stp`
 UNHIDDEN_EXPORT_SUFFIX = '_all_bodies'
+
+# extensions the orphan check recognises as script-made artifacts (the same set
+# prune_old_version_files deletes from); non-design file extensions seen during
+# the run are added on top (see visit_file)
+ORPHAN_FILE_EXTS = {x.value for x in Format} | {'dxf'}
+orphan_file_exts = set(ORPHAN_FILE_EXTS)
 
 # (mode, label shown in the UI dropdown)
 UNHIDE_ALL_CHOICES = [
@@ -332,6 +342,9 @@ def output_path_exists(path, file):
 
 def output_path_exists_with_cache(ctx, path, file, cache):
     path_str = str(path)
+    # every output path this run produces or verifies is a known artifact;
+    # anything pattern-matching on disk that is NOT here is an orphan candidate
+    expected_paths.add(path_str)
     # The cache is only a hint. Always verify the filesystem timestamp so a
     # deleted or stale export cannot be silently skipped.
     result = output_path_exists(path, file)
@@ -677,11 +690,13 @@ def visit_file(ctx, file, cache):
     # all versions and formats of a model (and its sketches) go together in <folder>/<model name>/
     if ctx.subfolder_per_model:
         ctx = ctx.extend(sanitize_filename(file.name))
+        visited_dirs.add(str(ctx.folder))
     if file.fileExtension not in ['f3d', 'f2d']:
         if not ctx.export_non_design_files:
             log(f'  Skipping non-design file')
             counter.skipped += 1
             return counter
+        orphan_file_exts.add(file.fileExtension)
         try:
             path = export_filename(ctx, file)
             if output_path_exists_with_cache(ctx, path, file, cache):
@@ -776,6 +791,7 @@ def visit_folder(ctx, folder, cache, recurse=True):
     if log_folder_visits:
         log(f'📁 Visiting folder {fp}')
     new_ctx = ctx.extend(sanitize_filename(folder.name))
+    visited_dirs.add(str(new_ctx.folder))
     counter = Counter()
     total = folder.dataFiles.count
     if show_progress and total > 0: log(f'  Processing {total} files')
@@ -842,6 +858,49 @@ def visit_folder(ctx, folder, cache, recurse=True):
                 continue
     return counter
 
+# ==================== ПОИСК СИРОТ ====================
+# An orphan is an artifact this script created in an earlier run (versioned name
+# `<base><sep>v<N>[<suffix>].<ext>` or a `<base><sep>v<N>` version folder) that has
+# no counterpart among the files processed this run — typically a model deleted or
+# renamed in the cloud whose export stayed behind in the backup. Only files inside
+# folders visited this run are checked, and only the script's own naming pattern is
+# considered — anything else on disk is left alone (same rule as prune_old_version_files).
+def find_orphans(root, visited_dirs, expected_paths, file_exts):
+    orphan_files, orphan_dirs = [], []
+    sep = re.escape(VERSION_SEPARATOR)
+    suff = re.escape(UNHIDDEN_EXPORT_SUFFIX)
+    file_pat = re.compile(r'^(.+)' + sep + r'v(\d+)(?:' + suff + r')?\.([^.]+)$')
+    dir_pat = re.compile(r'^(.+)' + sep + r'v(\d+)$')
+    for dirpath, dirnames, filenames in os.walk(root):
+        d = Path(dirpath)
+        if str(d) in visited_dirs:
+            for name in sorted(filenames):
+                p = d / name
+                m = file_pat.match(name)
+                if not m or m.group(3) not in file_exts: continue
+                if str(p) not in expected_paths: orphan_files.append(str(p))
+            for name in sorted(dirnames):
+                if not dir_pat.match(name): continue
+                vd = d / name
+                if any(str(p).startswith(str(vd) + os.sep) for p in expected_paths): continue
+                orphan_dirs.append(str(vd))
+    return orphan_files, orphan_dirs
+
+def check_orphans(ctx):
+    global orphan_files, orphan_dirs
+    orphan_files, orphan_dirs = find_orphans(ctx.folder, visited_dirs, expected_paths, orphan_file_exts)
+    log('')
+    log('🧹 ORPHAN CHECK (backup artifacts without a cloud counterpart):')
+    if orphan_files or orphan_dirs:
+        log(f'   ⚠️ {len(orphan_files)} orphan file(s), {len(orphan_dirs)} orphan version folder(s) — '
+            f'model deleted/renamed in Fusion, or an old version this run does not produce:')
+        for f in orphan_files[:20]: log(f'   ⚠️ {f}')
+        if len(orphan_files) > 20: log(f'   ... and {len(orphan_files)-20} more')
+        for d in orphan_dirs[:20]: log(f'   ⚠️ {d}/')
+        if len(orphan_dirs) > 20: log(f'   ... and {len(orphan_dirs)-20} more')
+    else:
+        log('   ✅ No orphans found.')
+
 # ==================== ВЕРИФИКАЦИЯ ====================
 def verify_export(ctx, counter):
     global total_files_in_fusion, processed_files, skipped_files, skipped_folders, file_errors, folder_errors, count_folder_errors
@@ -862,6 +921,7 @@ def verify_export(ctx, counter):
         log(f'   Note: {actual - expected} file(s) were processed after a pre-scan access warning.')
     log(f'   Exported: {len(exported_files)}')
     log(f'   Errors: {counter.errored}')
+    check_orphans(ctx)
     log('')
     log('=' * 80)
     if export_errors:
@@ -910,6 +970,8 @@ def verify_export(ctx, counter):
 def main(ctx):
     global total_files_in_fusion, processed_files, skipped_files, skipped_folders, file_errors, folder_errors, exported_files, file_counter
     processed_files = 0; skipped_files = []; skipped_folders = []; file_errors = []; folder_errors = []; exported_files = []; file_counter = 0
+    expected_paths.clear(); visited_dirs.clear(); orphan_files.clear(); orphan_dirs.clear()
+    orphan_file_exts.clear(); orphan_file_exts.update(ORPHAN_FILE_EXTS)
     init_directory(ctx.folder)
     init_logging(ctx.folder)
     log('📊 Counting files...')
@@ -1053,12 +1115,19 @@ def run_main(ctx):
         counter = main(ctx)
         elapsed = time.time() - start
         has_errors = counter.errored > 0 or skipped_files or skipped_folders
+        orphan_info = ''
+        if orphan_files or orphan_dirs:
+            orphan_info = f'\n🧹 Orphans: {len(orphan_files)} file(s), {len(orphan_dirs)} version folder(s)'
+            for f in orphan_files[:10]: orphan_info += f'\n  ⚠️ {os.path.relpath(f, ctx.folder)}'
+            if len(orphan_files) > 10: orphan_info += f'\n  ... and {len(orphan_files)-10} more'
+            for d in orphan_dirs[:10]: orphan_info += f'\n  ⚠️ {os.path.relpath(d, ctx.folder)}/'
+            if len(orphan_dirs) > 10: orphan_info += f'\n  ... and {len(orphan_dirs)-10} more'
         if has_errors:
-            summary = f'⚠️ EXPORT WITH ERRORS!\nTime: {elapsed:.1f}s ({elapsed/60:.1f}m)\nSaved: {counter.saved}\nSkipped: {counter.skipped}\nErrors: {counter.errored}\nSkipped folders: {len(skipped_folders)}\nDO NOT DELETE OLD BACKUP!\nLog: {log_file}'
+            summary = f'⚠️ EXPORT WITH ERRORS!\nTime: {elapsed:.1f}s ({elapsed/60:.1f}m)\nSaved: {counter.saved}\nSkipped: {counter.skipped}\nErrors: {counter.errored}\nSkipped folders: {len(skipped_folders)}\nDO NOT DELETE OLD BACKUP!' + orphan_info + f'\nLog: {log_file}'
             log(summary)
             adsk.core.Application.get().userInterface.messageBox(summary, '⚠️ WARNING')
         else:
-            summary = f'✅ EXPORT COMPLETE!\nTime: {elapsed:.1f}s ({elapsed/60:.1f}m)\nSaved: {counter.saved}\nSkipped: {counter.skipped}\nErrors: {counter.errored}\nBACKUP IS COMPLETE!\nLog: {log_file}'
+            summary = f'✅ EXPORT COMPLETE!\nTime: {elapsed:.1f}s ({elapsed/60:.1f}m)\nSaved: {counter.saved}\nSkipped: {counter.skipped}\nErrors: {counter.errored}\nBACKUP IS COMPLETE!' + orphan_info + f'\nLog: {log_file}'
             log(summary)
             adsk.core.Application.get().userInterface.messageBox(summary, '✅ Success')
     except:
