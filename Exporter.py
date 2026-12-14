@@ -58,6 +58,7 @@ expected_paths = set()
 visited_dirs = set()
 orphan_files = []
 orphan_dirs = []
+orphan_report_path = None
 update_existing_file_times = False
 VERSION_SEPARATOR = '_'
 log_file = None
@@ -240,6 +241,12 @@ _TR_ROWS = {
         'Régi verziók törlése', 'Elimina le versioni precedenti', '古いバージョンを削除',
         '이전 버전 삭제', 'Usuń stare wersje', 'Excluir versões antigas',
         'Eliminar versiones antiguas', 'Eski sürümleri sil'),
+    'lbl_track_orphans': (
+        'Track Orphans', 'Отслеживать сирот', '跟踪孤儿', '追蹤孤兒',
+        'Sledovat sirotky', 'Suivre les orphelins', 'Waisen verfolgen',
+        'Árvák követése', 'Traccia gli orfani', '孤立チェック',
+        '고아 추적', 'Śledź sieroty', 'Rastrear órfãos',
+        'Rastrear huérfanos', 'Yetimleri izle'),
     'lbl_version_separator_is_space': (
         'Version Separator is Space', 'Разделитель версии — пробел', '版本分隔符为空格', '版本分隔符為空格',
         'Oddělovač verze je mezera', 'Le séparateur de version est une espace',
@@ -740,6 +747,15 @@ _TR_ROWS = {
         '   ... {n}개 더', '   ... i następne {n}', '   ... e mais {n}',
         '   ... y {n} más', '   ... ve {n} tane daha'),
 
+    'orphan_tracking_off': (
+        '   🧹 Orphan tracking is off.', '   🧹 Отслеживание сирот выключено.',
+        '   🧹 孤儿跟踪已关闭。', '   🧹 孤兒追蹤已關閉。',
+        '   🧹 Sledování sirotků je vypnuto.', '   🧹 Suivi des orphelins désactivé.',
+        '   🧹 Waisen-Verfolgung ist aus.', '   🧹 Árva követése kikapcsolva.',
+        '   🧹 Tracciamento orfani disattivato.', '   🧹 孤立チェックはオフです。',
+        '   🧹 고아 추적이 꺼져 있습니다.', '   🧹 Śledzenie sierot wyłączone.',
+        '   🧹 Rastreamento de órfãos desativado.', '   🧹 Rastreo de huérfanos desactivado.',
+        '   🧹 Yetim izleme kapalı.'),
     'no_orphans': (
         '   ✅ No orphans found.', '   ✅ Сирот не найдено.', '   ✅ 未发现孤儿。', '   ✅ 未發現孤兒。',
         '   ✅ Nebyly nalezeny žádní sirotci.', '   ✅ Aucun orphelin trouvé.',
@@ -1083,6 +1099,96 @@ _TR_ROWS = {
         'CHYBY SOUBORŮ:', 'ERREURS DE FICHIERS :', 'DATEI-FEHLER:', 'FÁJLHIBÁK:',
         'ERRORI DEI FILE:', 'ファイルエラー:', '파일 오류:', 'BŁĘDY PLIKÓW:',
         'ERROS DE ARQUIVO:', 'ERRORES DE ARCHIVOS:', 'DOSYA HATALARI:'),
+    # --- EXPORT_ORPHAN_REPORT.txt ---
+    'orphan_report_title': (
+        'ORPHAN REPORT', 'ОТЧЁТ О СИРОТАХ', '孤儿报告', '孤兒報告',
+        'HLÁŠENÍ O SIROTÁCH', 'RAPPORT DES ORPHELINS', 'WAISEN-BERICHT',
+        'ÁRVA JELENTÉS', 'RAPPORTO ORFANI', '孤児レポート',
+        '고아 보고서', 'RAPORT SIERÓT', 'RELATÓRIO DE ÓRFÃOS',
+        'INFORME DE HUÉRFANOS', 'YETİM RAPORU'),
+    'orphan_report_summary': (
+        'Orphans: {n} file(s), {m} version folder(s)',
+        'Сироты: {n} файл(ов), {m} папок версий',
+        '孤儿：{n} 个文件、{m} 个版本文件夹',
+        '孤兒：{n} 個檔案、{m} 個版本資料夾',
+        'Sirotci: {n} soubor(ů), {m} složek verzí',
+        'Orphelins : {n} fichier(s), {m} dossiers de versions',
+        'Waisen: {n} Datei(en), {m} Versions-Ordner',
+        'Árvák: {n} fájl, {m} verziómappa',
+        'Orfani: {n} file, {m} cartelle di versioni',
+        '孤立: {n} ファイル、{m} バージョンフォルダ',
+        '고아: 파일 {n}개, 버전 폴더 {m}개',
+        'Sieroty: {n} plik(ów), {m} folderów wersji',
+        'Órfãos: {n} arquivo(s), {m} pastas de versões',
+        'Huérfanos: {n} archivo(s), {m} carpetas de versiones',
+        'Yetimler: {n} dosya, {m} sürüm klasörü'),
+    'orphan_report_note': (
+        'A model was deleted or renamed in Fusion, or this is an old version this run does not'\
+        ' produce — yet the exports stayed behind in the backup. Nothing is deleted automatically;'\
+        ' review the list and decide yourself.',
+        'Модель удалена или переименована в Fusion, либо это старая версия, которую этот прогон'\
+        ' не создаёт, — но экспорты остались в резервной копии. Ничего не удаляется автоматически;'\
+        ' просмотрите список и решите сами.',
+        '模型已在 Fusion 中删除或重命名,或这是本次运行不再产生的旧版本——但导出文件仍留在备份中。'\
+        '不会自动删除;请查看列表并自行决定。',
+        '模型已在 Fusion 中刪除或重新命名,或這是本次執行不再產生的舊版本——但匯出檔案仍留在備份中。'\
+        '不會自動刪除;請檢視清單並自行決定。',
+        'Model byl v Fusion smazán nebo přejmenován, nebo jde o starší verzi, kterou tento běh'\
+        ' nevytváří — přesto exporty zůstaly v záloze. Nic se nemaže automaticky; prověřte seznam'\
+        ' a rozhodněte.',
+        'Un modèle a été supprimé ou renommé dans Fusion, ou c’est une ancienne version que cette'\
+        ' exécution ne produit pas — mais ses exports sont restés dans la sauvegarde. Rien n’est'\
+        ' supprimé automatiquement; consultez la liste et décidez.',
+        'Ein Modell wurde in Fusion gelöscht oder umbenannt, oder es ist eine ältere Version,'\
+        ' die dieser Lauf nicht erzeugt — doch die Exporte sind im Backup geblieben. Nichts wird'\
+        ' automatisch gelöscht; Liste prüfen und entscheiden.',
+        'A modellt törölték vagy átnevezték a Fusionban, vagy régi verzió, amelyet ez a futás nem'\
+        ' hoz létre — de a exportjai megmaradtak a mentésben. Semmi nem törlődik automatikusan;'\
+        ' nézze át a listát és döntsön.',
+        'Un modello è stato eliminato o rinominato in Fusion, oppure è una versione precedente'\
+        ' che questa esecuzione non produce — ma i suoi export sono rimasti nel backup. Nulla'\
+        ' viene eliminato automaticamente; controlla l’elenco e decidi.',
+        'Fusion でモデルが削除またはリネームされたか、この実行で作られない古いバージョンですが,'\
+        ' エクスポートはバックアップに残っています。自動削除はありません;一覧を確認して判断してください。',
+        'Fusion에서 모델이 삭제/이름 변경되었거나 이번 실행에서 생성되지 않는 이전 버전이지만,'\
+        ' 내보내기 파일은 백업에 남아 있습니다. 자동 삭제되지 않음; 목록을 확인하고 결정하세요.',
+        'Model został usunięty lub przemianowany w Fusion, albo jest starszą wersją, której ten'\
+        ' przebieg nie tworzy — ale eksporty zostały w kopii. Nic nie jest usuwane automatycznie;'\
+        ' przejrzyj listę i zdecyduj.',
+        'Um modelo foi excluído ou renomeado no Fusion, ou é uma versão antiga que esta execução'\
+        ' não produz — mas as exportações ficaram no backup. Nada é excluído automaticamente;'\
+        ' reveja a lista e decida.',
+        'Un modelo fue eliminado o renombrado en Fusion, o es una versión antigua que esta'\
+        ' ejecución no produce — pero sus exportaciones quedaron en la copia. Nada se elimina'\
+        ' automáticamente; revisa la lista y decide.',
+        'Bir model Fusion’da silindi veya yeniden adlandırıldı ya da bu çalıştırmada oluşmayan'\
+        ' eski bir sürüm — ama dışa aktarımları yedekte kaldı. Hiçbiri otomatik silinmez; listeye'\
+        ' göz atın ve karar verin.'),
+    'orphan_dir_summary': (
+        'version folder: {n} file(s), {size}',
+        'папка версии: {n} файл(ов), {size}',
+        '版本文件夹：{n} 个文件，{size}',
+        '版本資料夾：{n} 個檔案，{size}',
+        'složka verzí: {n} soubor(ů), {size}',
+        'dossier de version : {n} fichier(s), {size}',
+        'Versionsordner: {n} Datei(en), {size}',
+        'verziómappa: {n} fájl, {size}',
+        'cartella di versione: {n} file, {size}',
+        'バージョンフォルダ：ファイル {n} 個、{size}',
+        '버전 폴더: 파일 {n}개, {size}',
+        'folder wersji: {n} plik(ów), {size}',
+        'pasta de versão: {n} arquivo(s), {size}',
+        'carpeta de versión: {n} archivo(s), {size}',
+        'sürüm klasörü: {n} dosya, {size}'),
+    'orphan_report_line': (
+        '   📄 Full list: {path}', '   📄 Полный список: {path}',
+        '   📄 完整列表：{path}', '   📄 完整清單：{path}',
+        '   📄 Kompletní seznam: {path}', '   📄 Liste complète : {path}',
+        '   📄 Vollständige Liste: {path}', '   📄 Teljes lista: {path}',
+        '   📄 Elenco completo: {path}', '   📄 全一覧: {path}',
+        '   📄 전체 목록: {path}', '   📄 Pełna lista: {path}',
+        '   📄 Lista completa: {path}', '   📄 Lista completa: {path}',
+        '   📄 Tam liste: {path}'),
 }
 
 def _assemble_tr():
@@ -1203,6 +1309,10 @@ UNHIDDEN_EXPORT_SUFFIX = '_all_bodies'
 ORPHAN_FILE_EXTS = {x.value for x in Format} | {'dxf'}
 orphan_file_exts = set(ORPHAN_FILE_EXTS)
 
+# the orphan report file (backup root): full list of orphans with sizes and dates,
+# rewritten every run and deleted when no orphans are found — see write_orphan_report
+orphan_report_name = 'EXPORT_ORPHAN_REPORT.txt'
+
 # Unhide All dropdown choices are language-dependent: see unhide_all_choices()
 # and unhide_all_label_to_value() in the i18n block above.
 
@@ -1212,6 +1322,7 @@ class Ctx(NamedTuple):
     save_mesh_bodies: bool = False
     subfolder_per_model: bool = False  # keep defaulted so settings saved before this option still load
     delete_old_versions: bool = False  # keep defaulted so settings saved before this option still load
+    track_orphans: bool = True  # orphan check + report; on by default (the check existed before this option)
     def extend(self, other): return self._replace(folder=self.folder / other)
     def to_dict(self):
         d = self._asdict(); d.pop('app'); d['folder'] = str(d['folder']); d['formats'] = [x.value for x in d['formats']]
@@ -1924,7 +2035,15 @@ def find_orphans(root, visited_dirs, expected_paths, file_exts):
 
 def check_orphans(ctx):
     global orphan_files, orphan_dirs
+    if not ctx.track_orphans:
+        orphan_files, orphan_dirs = [], []
+        write_orphan_report(ctx)  # removes a stale report left by an earlier run
+        log('')
+        log(t('orphan_check_header'))
+        log(t('orphan_tracking_off'))
+        return
     orphan_files, orphan_dirs = find_orphans(ctx.folder, visited_dirs, expected_paths, orphan_file_exts)
+    report = write_orphan_report(ctx)
     log('')
     log(t('orphan_check_header'))
     if orphan_files or orphan_dirs:
@@ -1933,8 +2052,64 @@ def check_orphans(ctx):
         if len(orphan_files) > 20: log(t('orphan_more', n=len(orphan_files)-20))
         for d in orphan_dirs[:20]: log(f'   ⚠️ {d}/')
         if len(orphan_dirs) > 20: log(t('orphan_more', n=len(orphan_dirs)-20))
+        if report is not None: log(t('orphan_report_line', path=report))
     else:
         log(t('no_orphans'))
+
+def fmt_size(size):
+    value = float(size)
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
+        if value < 1024.0 or unit == 'TB':
+            return f'{value:.0f} {unit}' if unit == 'B' else f'{value:.1f} {unit}'
+        value /= 1024.0
+
+def size_and_stamp(st):
+    return f'{fmt_size(st.st_size)}   {datetime.fromtimestamp(st.st_mtime):%Y-%m-%d %H:%M}'
+
+def file_stamp(path):
+    try: return size_and_stamp(os.stat(path))
+    except OSError: return ''
+
+def write_orphan_report(ctx):
+    # Rewrites the full orphan list (full paths + sizes + mtimes, grouped by folder,
+    # version folders expanded with their contents) or deletes it when nothing was
+    # found — the file's presence always means "orphans found in the last run".
+    # Unlike the capped log/summary lists this one is never truncated.
+    global orphan_report_path
+    report = ctx.folder / orphan_report_name
+    if not orphan_files and not orphan_dirs:
+        orphan_report_path = None
+        if report.exists(): report.unlink()
+        return None
+    files_by_folder = defaultdict(list)
+    for f in orphan_files: files_by_folder[str(Path(f).parent)].append(f)
+    dirs_by_folder = defaultdict(list)
+    for d in orphan_dirs: dirs_by_folder[str(Path(d).parent)].append(d)
+    lines = [t('orphan_report_title'), f'{datetime.now()}', '=' * 80]
+    lines.append(t('orphan_report_summary', n=len(orphan_files), m=len(orphan_dirs)))
+    lines.append(t('orphan_report_note'))
+    lines.append('')
+    for folder in sorted(set(files_by_folder) | set(dirs_by_folder)):
+        lines.append(folder)
+        for f in sorted(files_by_folder.get(folder, [])):
+            lines.append(f'   ⚠️ {f}   |   {file_stamp(f)}')
+        for d in sorted(dirs_by_folder.get(folder, [])):
+            entries, total = [], 0
+            for dirpath, _dirnames, filenames in os.walk(d):
+                for name in sorted(filenames):
+                    p = os.path.join(dirpath, name)
+                    try: st = os.stat(p)
+                    except OSError:
+                        entries.append(f'      ⚠️ {p}')
+                        continue
+                    total += st.st_size
+                    entries.append(f'      ⚠️ {p}   |   {size_and_stamp(st)}')
+            lines.append(f'   ⚠️ {d}/   |   {t("orphan_dir_summary", n=len(entries), size=fmt_size(total))}')
+            lines.extend(entries)
+    with open(report, 'w', encoding='utf-8') as fh:
+        fh.write('\n'.join(lines) + '\n')
+    orphan_report_path = report
+    return report
 
 # ==================== ВЕРИФИКАЦИЯ ====================
 def verify_export(ctx, counter):
@@ -2056,6 +2231,7 @@ class I(StrEnum):
     save_mesh_bodies = 'save_mesh_bodies'
     subfolder_per_model = 'subfolder_per_model'
     delete_old_versions = 'delete_old_versions'
+    track_orphans = 'track_orphans'
     version_separator_is_space = 'version_separator_is_space'; export_non_design_files = 'export_non_design_files'
     language = 'language'; browse = 'browse'
 
@@ -2115,7 +2291,7 @@ def capture_dialog_values(inputs):
     vals = {}
     for cid in [I.language, I.directory, I.file_types, I.use_active_folder, I.show_folders, I.projects,
                 I.unhide_all, I.version_count, I.all_versions, I.save_sketches, I.save_mesh_bodies,
-                I.subfolder_per_model, I.delete_old_versions, I.version_separator_is_space, I.export_non_design_files]:
+                I.subfolder_per_model, I.delete_old_versions, I.track_orphans, I.version_separator_is_space, I.export_non_design_files]:
         try:
             ci = inputs.itemById(cid)
         except Exception:
@@ -2181,6 +2357,7 @@ def build_dialog(inputs, vals):
     inputs.addBoolValueInput(I.save_mesh_bodies, t('lbl_save_mesh_bodies'), True, '', get(I.save_mesh_bodies, False))
     inputs.addBoolValueInput(I.subfolder_per_model, t('lbl_subfolder_per_model'), True, '', get(I.subfolder_per_model, False))
     inputs.addBoolValueInput(I.delete_old_versions, t('lbl_delete_old_versions'), True, '', get(I.delete_old_versions, True))
+    inputs.addBoolValueInput(I.track_orphans, t('lbl_track_orphans'), True, '', get(I.track_orphans, True))
     inputs.addBoolValueInput(I.version_separator_is_space, t('lbl_version_separator_is_space'), True, '', get(I.version_separator_is_space, VERSION_SEPARATOR == ' '))
     inputs.addBoolValueInput(I.export_non_design_files, t('lbl_export_non_design_files'), True, '', get(I.export_non_design_files, False))
 
@@ -2225,6 +2402,7 @@ def run_main(ctx):
             if len(orphan_files) > 10: orphan_info += '\n' + t('orphan_more', n=len(orphan_files)-10)
             for d in orphan_dirs[:10]: orphan_info += f'\n  ⚠️ {os.path.relpath(d, ctx.folder)}/'
             if len(orphan_dirs) > 10: orphan_info += '\n' + t('orphan_more', n=len(orphan_dirs)-10)
+            if orphan_report_path: orphan_info += '\n' + t('orphan_report_line', path=orphan_report_path)
         if has_errors:
             summary = t('summary_errors', t=f'{elapsed:.1f}', m=f'{elapsed/60:.1f}', s=counter.saved,
                         sk=counter.skipped, e=counter.errored, f=len(skipped_folders)) + orphan_info + t('log_word', log=log_file)
@@ -2258,6 +2436,7 @@ class ExporterCommandExecuteHandler(adsk.core.CommandEventHandler):
                 I.save_sketches: iv(I.save_sketches), I.save_mesh_bodies: iv(I.save_mesh_bodies),
                 I.subfolder_per_model: iv(I.subfolder_per_model),
                 I.delete_old_versions: iv(I.delete_old_versions),
+                I.track_orphans: iv(I.track_orphans),
                 I.version_count: iv(I.version_count),
                 I.all_versions: iv(I.all_versions),
                 I.version_separator_is_space: iv(I.version_separator_is_space),
@@ -2274,6 +2453,7 @@ class ExporterCommandExecuteHandler(adsk.core.CommandEventHandler):
                 save_mesh_bodies=iv(I.save_mesh_bodies),
                 subfolder_per_model=iv(I.subfolder_per_model),
                 delete_old_versions=iv(I.delete_old_versions),
+                track_orphans=iv(I.track_orphans),
                 num_versions=-1 if iv(I.all_versions) else iv(I.version_count),
                 export_non_design_files=iv(I.export_non_design_files),
             )

@@ -599,6 +599,15 @@ with tempfile.TemporaryDirectory() as tmpdir:
 print()
 print('checking find_orphans (unit)...')
 
+# size formatting used by the orphan report
+assert Exporter.fmt_size(0) == '0 B', Exporter.fmt_size(0)
+assert Exporter.fmt_size(1023) == '1023 B'
+assert Exporter.fmt_size(1024) == '1.0 KB'
+assert Exporter.fmt_size(1536) == '1.5 KB'
+assert Exporter.fmt_size(1048576) == '1.0 MB'
+assert Exporter.fmt_size(1024 ** 3) == '1.0 GB'
+print('  fmt_size OK')
+
 with tempfile.TemporaryDirectory() as tmpdir3:
     base3 = Path(tmpdir3)
     visited3 = Path(tmpdir3) / 'folder1'
@@ -686,6 +695,34 @@ with tempfile.TemporaryDirectory() as tmpdir4:
     assert 'deleted_model_v1.step' in names4, f'cloud-deleted model leftover not found: {names4}'
     assert 'file1_v3.step' not in names4, 'current model file reported as orphan!'
     print('  pipeline find_orphans OK:', sorted(names4))
+
+    # --- EXPORT_ORPHAN_REPORT.txt: full paths, sizes, grouping; never truncated ---
+    report4 = Path(tmpdir4) / Exporter.orphan_report_name
+    assert report4.exists(), 'orphan report not written'
+    text4 = report4.read_text(encoding='utf-8')
+    assert str(sub4 / 'deleted_model_v1.step') in text4, 'orphan full path missing from report'
+    assert str(sub4) in text4, 'group folder missing from report'
+    assert f'|   {Exporter.fmt_size(33)}' in text4, 'size column missing from report'
+    assert str(sub4 / 'file1_v3.step') not in text4, 'expected file listed in the report!'
+    print('  pipeline orphan report OK')
+
+    # the report is deleted when a run finds no orphans
+    orig_find4 = Exporter.find_orphans
+    try:
+        Exporter.find_orphans = lambda *a, **kw: ([], [])
+        Exporter.check_orphans(orphan_ctx)
+    finally:
+        Exporter.find_orphans = orig_find4
+    assert not report4.exists(), 'orphan report not deleted when no orphans found'
+    print('  pipeline orphan report deletion OK')
+
+    # Track Orphans off: the check is skipped and a stale report is removed
+    Exporter.check_orphans(orphan_ctx)
+    assert report4.exists(), 'orphan report not rewritten'
+    Exporter.check_orphans(orphan_ctx._replace(track_orphans=False))
+    assert not Exporter.orphan_files and not Exporter.orphan_dirs, 'tracking off still collected orphans'
+    assert not report4.exists(), 'stale report not removed when tracking is off'
+    print('  pipeline track_orphans off OK')
 
 print()
 print('all checks passed (pipeline counter:', counter, ')')
