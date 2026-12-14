@@ -4,7 +4,21 @@
     "id": "82cad43c-c9d3-4710-9ddc-4fd676ee36c1",
     "author": "Andrew Consroe",
     "description": {
-        "": "Экспорт файлов из проектов"
+        "": "Export files from projects",
+        "ru": "Экспортировать файлы из проектов",
+        "zh-Hans": "从项目导出文件",
+        "zh-Hant": "從專案匯出檔案",
+        "cs": "Exportovat soubory z projektů",
+        "fr": "Exporter des fichiers depuis des projets",
+        "de": "Dateien aus Projekten exportieren",
+        "hu": "Fájlok exportálása projektekből",
+        "it": "Esporta file dai progetti",
+        "ja": "プロジェクトからファイルをエクスポート",
+        "ko": "프로젝트에서 파일 내보내기",
+        "pl": "Eksportuj pliki z projektów",
+        "pt-BR": "Exportar arquivos de projetos",
+        "es": "Exportar archivos de proyectos",
+        "tr": "Projelerden dosya dışa aktar"
     },
     "version": "20251223.1",
     "supportedOS": "windows|mac"

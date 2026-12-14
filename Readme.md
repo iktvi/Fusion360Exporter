@@ -28,7 +28,7 @@ Released versions are tagged with `YYYYMMDD.N` and can be found in the [tags pag
 
 # Options
 
-1) Directory: This defaults to a folder called Fusion360Exports on your desktop
+1) Directory: This defaults to a folder called Fusion360Exports on your desktop. Next to it is a **Browse…** button that opens the standard folder-selection dialog; the selected folder is created automatically (together with any missing parents) if it does not exist yet
 2) File types: Select the export file types you want for each file. See [File Types](#FileTypes)
 3) Download Open Folder: Uses the current folder in the Data Panel as the starting folder to initiate an export. See [Projects/Folders](#ProjectsFolders)
 4) Projects: Select the projects (or folders) you want to operate on
@@ -81,9 +81,11 @@ It will create a log file at `<export_directory>/<timestamp>.txt` that should ha
 
 # Language
 
-The plugin UI, progress log, error report, and final summary window are in Russian. Russian model, sketch, and body names work fine: `sanitize_filename` only replaces characters Windows forbids in file names (`: \ / * ? < > | "`) with spaces, appending a short hash so two names that differ only in those characters stay distinct. Everything else — Cyrillic, «ёлочки», commas, dots — is kept as-is (`Деталь_v3.f3d`, `Втулка.с насечками_v5.f3d`). Settings are stored under stable `I.*` keys, so old `last_settings.json` files keep loading.
+The plugin UI, progress log, error report, and final summary window follow the **Language** dropdown at the top of the options panel. The list mirrors the languages available in Fusion (English, Русский, 简体中文, 繁體中文, Čeština, Français, Deutsch, Magyar, Italiano, 日本語, 한국어, Polski, Português (Brasil), Español, Türkçe); the default is **English**. Switching the language rebuilds the open dialog live — every current selection (directory, formats, projects, checkboxes, version settings) is kept — and the choice is stored in `last_settings.json` like every other setting; the Scripts-panel button name/tooltip is also created in the saved language.
 
-After the run completes, an **orphan check** reports backup artifacts that no longer have a counterpart in the cloud: files matching this script's own naming pattern (`<name>_v<N>.<ext>` with known export extensions, including the `_all_bodies` suffix) or `<name>_v<N>/` sketch/STL version folders, found inside folders visited during the run but not produced or verified by it — typically a model that was deleted or renamed in Fusion while its export stayed behind. Orphans are listed in the log (`ПРОВЕРКА СИРОТ` section) and in the final summary window (relative paths, up to 10 of each), but never deleted. Folders that were not visited this run (eg a partial project selection) and files outside the naming pattern are ignored — same rule as Delete Old Versions.
+Model, sketch, and body names in any language work fine: `sanitize_filename` only replaces characters Windows forbids in file names (`: \ / * ? < > | "`) with spaces, appending a short hash so two names that differ only in those characters stay distinct. Everything else — Cyrillic, CJK, «ёлочки», commas, dots — is kept as-is (`Деталь_v3.f3d`, `Втулка.с насечками_v5.f3d`). Settings are stored under stable `I.*` keys, so old `last_settings.json` files keep loading.
+
+After the run completes, an **orphan check** reports backup artifacts that no longer have a counterpart in the cloud: files matching this script's own naming pattern (`<name>_v<N>.<ext>` with known export extensions, including the `_all_bodies` suffix) or `<name>_v<N>/` sketch/STL version folders, found inside folders visited during the run but not produced or verified by it — typically a model that was deleted or renamed in Fusion while its export stayed behind. Orphans are listed in the log (the `ORPHAN CHECK` section header follows the selected language) and in the final summary window (relative paths, up to 10 of each), but never deleted. Folders that were not visited this run (eg a partial project selection) and files outside the naming pattern are ignored — same rule as Delete Old Versions.
 
 # File Time
 
