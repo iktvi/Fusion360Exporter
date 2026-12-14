@@ -4,7 +4,7 @@
     "id": "82cad43c-c9d3-4710-9ddc-4fd676ee36c1",
     "author": "Andrew Consroe",
     "description": {
-        "": "Export files from projects"
+        "": "Экспорт файлов из проектов"
     },
     "version": "20251223.1",
     "supportedOS": "windows|mac"

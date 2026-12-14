@@ -77,11 +77,11 @@ class GracefulExiter:
         signal.signal(signal.SIGINT, self.exit_gracefully)
         signal.signal(signal.SIGTERM, self.exit_gracefully)
     def exit_gracefully(self, signum, frame):
-        log(f'⚠️ Received signal {signum}, will exit...')
+        log(f'⚠️ Сигнал {signum}, выхожу...')
         self.should_exit = True
     def check(self):
         if self.should_exit:
-            log('🛑 Exit requested...')
+            log('🛑 Запрошен выход...')
             return True
         return False
 exiter = GracefulExiter()
@@ -108,11 +108,11 @@ def init_logging(directory):
             if datetime.fromtimestamp(old_log.stat().st_mtime) < cutoff_date:
                 old_log.unlink()
     except Exception as e:
-        log(f'⚠️ Log cleanup skipped: {e}')
+        log(f'⚠️ Очистка старых логов пропущена: {e}')
     log_file = directory / '{:%Y_%m_%d_%H_%M}.txt'.format(datetime.now())
     log_fh = open(log_file, 'a', encoding="utf-8")
     log('=' * 80)
-    log(f'🚀 Log started at {datetime.now()}')
+    log(f'🚀 Лог начат в {datetime.now()}')
     log('=' * 80)
 
 def log_json(level, message, **kwargs):
@@ -125,7 +125,7 @@ def log_run_config(ctx):
     selected_folders = sum(len(v) for v in config['projects_folders'].values())
     log_json(
         'INFO',
-        'Export started',
+        'Экспорт начат',
         folder=config['folder'],
         formats=config['formats'],
         use_active_folder=config['use_active_folder'],
@@ -164,9 +164,9 @@ orphan_file_exts = set(ORPHAN_FILE_EXTS)
 
 # (mode, label shown in the UI dropdown)
 UNHIDE_ALL_CHOICES = [
-    (UnhideAll.NO, '[No] Do not unhide'),
-    (UnhideAll.YES, '[Yes] Unhide all bodies in the export'),
-    (UnhideAll.BOTH, '[Both] Also save a separate export with all bodies unhidden (if any are hidden)'),
+    (UnhideAll.NO, '[Нет] Не снимать скрытие'),
+    (UnhideAll.YES, '[Да] Экспортировать со всеми снятыми скрытиями'),
+    (UnhideAll.BOTH, '[Оба] Плюс отдельный экспорт со всеми снятыми скрытиями (если есть скрытые)'),
 ]
 UNHIDE_ALL_LABEL_TO_VALUE = {label: mode.value for mode, label in UNHIDE_ALL_CHOICES}
 
@@ -244,10 +244,10 @@ def load_cache(ctx):
             if isinstance(cache, dict) and cache.get('version') == 1:
                 files_set = cache.get('files')
                 if isinstance(files_set, set):
-                    log(f'📦 Loaded cache with {len(files_set)} files')
+                    log(f'📦 Кэш загружен: {len(files_set)} файлов')
                     return files_set
     except Exception as e:
-        log(f'⚠️ Cache load failed, rebuilding: {e}')
+        log(f'⚠️ Кэш не загрузился, пересобираю: {e}')
     return None
 
 def save_cache(ctx, cache_data):
@@ -255,9 +255,9 @@ def save_cache(ctx, cache_data):
     try:
         cache = {'version': 1, 'timestamp': datetime.now().isoformat(), 'files': cache_data}
         with open(get_cache_path(ctx), 'wb') as f: pickle.dump(cache, f)
-        log(f'💾 Saved cache with {len(cache_data)} files')
+        log(f'💾 Кэш сохранён: {len(cache_data)} файлов')
     except Exception as e:
-        log(f'⚠️ Cache save failed: {e}')
+        log(f'⚠️ Кэш не сохранился: {e}')
 
 def count_folder_files(folder, recurse=True):
     global count_folder_errors
@@ -271,7 +271,7 @@ def count_folder_files(folder, recurse=True):
             name = "unknown"
             try: name = folder.dataFolders.item(i).name
             except Exception: pass
-            count_folder_errors.append(f'⚠️ Cannot access "{name}" in "{folder.name}"')
+            count_folder_errors.append(f'⚠️ Нет доступа к «{name}» в «{folder.name}»')
             log(count_folder_errors[-1])
     return count
 
@@ -295,7 +295,7 @@ def count_total_files(ctx):
                         for f in proj.rootFolder.dataFolders:
                             if f.id == fid:
                                 total += count_folder_files(f, recurse=True); break
-    except Exception as e: log(f'⚠️ Error counting: {e}')
+    except Exception as e: log(f'⚠️ Ошибка подсчёта: {e}')
     return total
 
 def get_file_path(file):
@@ -320,7 +320,7 @@ def get_folder_path(folder):
 
 def output_path_exists(path, file):
     if overwrite_existing:
-        if path.exists(): log(f'    {path} will be overwritten')
+        if path.exists(): log(f'    {path} будет перезаписан')
         return False
     if path.exists():
         source_mtime = timestamp(file.dateModified)
@@ -330,7 +330,7 @@ def output_path_exists(path, file):
         if local_mtime + 1 >= source_mtime:
             if update_existing_file_times: set_mtime(path, file.dateModified)
             return True
-        log(f'    {path} is stale and will be refreshed')
+        log(f'    {path} устарел, будет обновлён')
         return False
     for ext in ['.zip', '.rar', '.gz', '.tar.gz', '.tar.bz2', '.tar.xz']:
         archive_path = path.with_name(path.name + ext)
@@ -367,7 +367,7 @@ def show(item, attr='isLightBulbOn'):
         if not getattr(item, attr):
             setattr(item, attr, True)
     except Exception as e:
-        log(f'⚠️ Could not set {attr} on `{getattr(item, "name", item)}`: {e}')
+        log(f'⚠️ Не удалось задать {attr} для `{getattr(item, "name", item)}`: {e}')
 
 def unhide_all_in_document(document): unhide_all_in_component(design_from_document(document).rootComponent)
 def is_hidden(item, attr='isLightBulbOn') -> bool:
@@ -376,7 +376,7 @@ def is_hidden(item, attr='isLightBulbOn') -> bool:
     except Exception:
         # if the state can't be read (eg externally referenced components), assume hidden so
         # we still produce the unhidden variant rather than silently dropping hidden bodies
-        log(f'Could not read {attr} on `{getattr(item, "name", item)}`, assuming hidden\n{traceback.format_exc()}')
+        log(f'Не удалось прочитать {attr} для `{getattr(item, "name", item)}`, считаю скрытым\n{traceback.format_exc()}')
         return True
 
 def has_hidden_bodies(component) -> bool:
@@ -441,7 +441,7 @@ def retry_on_error(func, *args, **kwargs):
             return func(*args, **kwargs)
         except Exception as e:
             if attempt == max_retries - 1: raise
-            log(f'    Attempt {attempt+1} failed, retrying in {delay}s...')
+            log(f'    Попытка {attempt+1} не удалась, повтор через {delay}с...')
             time.sleep(delay); delay *= 2
 
 def tree_gen(folder):
@@ -460,7 +460,7 @@ def tree_gen(folder):
 def export_sketch(ctx, doc, component, sketch, cache):
     path = ctx.folder / f'{sanitize_filename(sketch.name)}.dxf'
     if output_path_exists_with_cache(ctx, path, doc.file, cache): return Counter(skipped=1)
-    log(f'  Exporting sketch {sketch.name}')
+    log(f'  Экспорт эскиза {sketch.name}')
     path.parent.mkdir(exist_ok=True, parents=True)
     with atomic_write(path) as tmp:
         retry_on_error(sketch.saveAsDXF, str(tmp))
@@ -511,13 +511,13 @@ def _write_mesh_body_as_stl(mesh_body, path):
 def export_mesh_body(ctx, doc, component, mesh_body, cache):
     path = ctx.folder / f'{sanitize_filename(mesh_body.name)}{VERSION_SEPARATOR}v{doc.file.versionNumber}.stl'
     if output_path_exists_with_cache(ctx, path, doc.file, cache): return Counter(skipped=1)
-    log(f'  Exporting mesh body {mesh_body.name} in {component.name}')
+    log(f'  Экспорт тела-сетки {mesh_body.name} из {component.name}')
     path.parent.mkdir(exist_ok=True, parents=True)
     with atomic_write(path) as tmp:
         _write_mesh_body_as_stl(mesh_body, tmp)
     set_mtime(path, doc.file.dateModified)
     if log_saved_paths:
-        log(f'  ✅ Saved {path}')
+        log(f'  ✅ Сохранено: {path}')
     if cache is not None: cache.add(str(path))
     return Counter(saved=1)
 
@@ -560,11 +560,11 @@ def export_file(ctx, format, doc, cache, suffix=''):
         elif format == Format.IGES: opts = em.createIGESExportOptions(ps)
         elif format == Format.SAT: opts = em.createSATExportOptions(ps)
         elif format == Format.SMT: opts = em.createSMTExportOptions(ps)
-        else: raise Exception(f'Unknown format {format}')
+        else: raise Exception(f'Неизвестный формат {format}')
         if ctx.unhide_all == UnhideAll.YES and format != Format.F3D: doc.unhide_all()
         retry_on_error(em.execute, opts)
     if log_saved_paths:
-        log(f'    ✅ Saved {path}')
+        log(f'    ✅ Сохранено: {path}')
     exported_files.append(str(path))
     if cache is not None: cache.add(str(path))
     if format == Format.F3D and update_f3d_thumbnail:
@@ -581,7 +581,7 @@ def export_file(ctx, format, doc, cache, suffix=''):
 def export_file_with_retry(ctx, format, doc, cache, suffix=''):
     try: return retry_on_error(export_file, ctx, format, doc, cache, suffix)
     except Exception as e:
-        log(f'    ❌ Failed: {e}')
+        log(f'    ❌ Ошибка: {e}')
         return Counter(errored=1)
 
 def export_drawing(ctx, format, doc, cache):
@@ -597,7 +597,7 @@ def export_drawing(ctx, format, doc, cache):
         retry_on_error(em.execute, opts)
     set_mtime(path, doc.file.dateModified)
     if log_saved_paths:
-        log(f'  ✅ Saved {path}')
+        log(f'  ✅ Сохранено: {path}')
     exported_files.append(str(path))
     if cache is not None: cache.add(str(path))
     return Counter(saved=1)
@@ -614,7 +614,7 @@ def sibling_version_numbers(folder, base_name):
     try:
         count = folder.dataFiles.count
     except Exception as e:
-        log(f'    ⚠️ Could not read dataFiles of "{base_name}": {e}')
+        log(f'    ⚠️ Не удалось прочитать dataFiles «{base_name}»: {e}')
         return None
     try:
         protected = set()
@@ -625,14 +625,14 @@ def sibling_version_numbers(folder, base_name):
                     try:
                         protected.add(other.versionNumber)
                     except Exception as e:
-                        log(f'    ⚠️ Could not read versionNumber of sibling dataFile "{other.name}": {e}')
+                        log(f'    ⚠️ Не удалось прочитать versionNumber соседнего dataFile «{other.name}»: {e}')
                         return None
             except Exception as e:
-                log(f'    ⚠️ Could not read dataFile at index {i} of "{base_name}": {e}')
+                log(f'    ⚠️ Не удалось прочитать dataFile с индексом {i} в «{base_name}»: {e}')
                 return None
         return protected
     except Exception:
-        log(f'    ⚠️ Could not verify sibling versions of "{base_name}": {traceback.format_exc()}')
+        log(f'    ⚠️ Не удалось проверить соседние версии «{base_name}»: {traceback.format_exc()}')
         return None
 
 def prune_old_version_files(ctx, base_name, kept_versions, allow_exts, protected_versions=None):
@@ -663,9 +663,9 @@ def prune_old_version_files(ctx, base_name, kept_versions, allow_exts, protected
             if n < min_kept and n not in protected and ext in allow_exts:
                 try:
                     entry.unlink()
-                    log(f'  🗑️ Deleted stale version file {entry.name} (older than kept version v{min_kept})')
+                    log(f'  🗑️ Удалён устаревший файл версии {entry.name} (старше сохраняемой v{min_kept})')
                 except Exception as e:
-                    log(f'  ⚠️ Could not delete {entry.name}: {e}')
+                    log(f'  ⚠️ Не удалось удалить {entry.name}: {e}')
             continue
         if is_dir:
             m = pat_dir.match(entry.name)
@@ -674,9 +674,9 @@ def prune_old_version_files(ctx, base_name, kept_versions, allow_exts, protected
             if n < min_kept and n not in protected:
                 try:
                     shutil.rmtree(entry)
-                    log(f'  🗑️ Deleted stale version folder {entry.name} (older than kept version v{min_kept})')
+                    log(f'  🗑️ Удалена устаревшая папка версии {entry.name} (старше сохраняемой v{min_kept})')
                 except Exception as e:
-                    log(f'  ⚠️ Could not delete {entry.name}: {e}')
+                    log(f'  ⚠️ Не удалось удалить {entry.name}: {e}')
 
 # ==================== ВИЗИТ ФАЙЛОВ ====================
 def visit_file(ctx, file, cache):
@@ -693,7 +693,7 @@ def visit_file(ctx, file, cache):
         visited_dirs.add(str(ctx.folder))
     if file.fileExtension not in ['f3d', 'f2d']:
         if not ctx.export_non_design_files:
-            log(f'  Skipping non-design file')
+            log(f'  Пропуск не-дизайн файла')
             counter.skipped += 1
             return counter
         orphan_file_exts.add(file.fileExtension)
@@ -707,7 +707,7 @@ def visit_file(ctx, file, cache):
                 retry_on_error(file.download, str(tmp), None)
             set_mtime(path, file.dateModified)
             if log_saved_paths:
-                log(f'  ✅ Saved {path}')
+                log(f'  ✅ Сохранено: {path}')
             exported_files.append(str(path))
             if cache is not None: cache.add(str(path))
             counter.saved += 1
@@ -758,7 +758,7 @@ def visit_file(ctx, file, cache):
                     for format in non_f3d_formats:
                         do_export(format, UNHIDDEN_EXPORT_SUFFIX)
                 else:
-                    log(f'{file.name} v{file.versionNumber} has no hidden bodies, skipping the unhidden export')
+                    log(f'{file.name} v{file.versionNumber}: скрытых тел нет, дополнительный экспорт не нужен')
             else:
                 for format in formats:
                     do_export(format)
@@ -789,21 +789,21 @@ def visit_folder(ctx, folder, cache, recurse=True):
     if exiter.check(): return Counter()
     fp = get_folder_path(folder)
     if log_folder_visits:
-        log(f'📁 Visiting folder {fp}')
+        log(f'📁 Обход папки {fp}')
     new_ctx = ctx.extend(sanitize_filename(folder.name))
     visited_dirs.add(str(new_ctx.folder))
     counter = Counter()
     total = folder.dataFiles.count
-    if show_progress and total > 0: log(f'  Processing {total} files')
+    if show_progress and total > 0: log(f'  Обработка {total} файлов')
     for i in range(total):
         if exiter.check(): return counter
         if show_progress and i > 0 and i % progress_interval == 0:
-            log(f'  Progress: {i}/{total}')
+            log(f'  Прогресс: {i}/{total}')
         try:
             file = folder.dataFiles.item(i)
             processed_files += 1
         except Exception as e:
-            log(f'  ❌ Failed to access file at index {i}: {e}')
+            log(f'  ❌ Не удалось получить файл с индексом {i}: {e}')
             skipped_files.append(f'📄 [index {i}] in "{fp}"')
             file_errors.append(f'❌ {fp}/[index {i}]: {str(e)}')
             counter.errored += 1
@@ -816,7 +816,7 @@ def visit_folder(ctx, folder, cache, recurse=True):
                 kept_versions.append(fv.versionNumber)
                 counter += visit_file(new_ctx, fv, cache)
         except Exception as e:
-            log(f'  ❌ Error visiting {file.name}: {e}')
+            log(f'  ❌ Ошибка при обработке {file.name}: {e}')
             skipped_files.append(f'📄 {fp}/{file.name}')
             file_errors.append(f'❌ {fp}/{file.name}: {str(e)}')
             counter.errored += 1
@@ -832,14 +832,14 @@ def visit_folder(ctx, folder, cache, recurse=True):
             # again anyway, so deleting it would just cause a re-download every run.
             protected = sibling_version_numbers(folder, base_name)
             if protected is None:
-                log(f'  ⚠️ Skipping old-version cleanup for {file.name}: could not verify sibling versions in "{fp}"')
+                log(f'  ⚠️ Очистка старых версий пропущена для {file.name}: не удалось проверить соседние версии в «{fp}»')
             else:
                 try:
                     prune_old_version_files(model_ctx, base_name, kept_versions, allow_exts, protected)
                 except Exception as e:
-                    log(f'  ⚠️ Old-version cleanup failed for {file.name}: {e}')
+                    log(f'  ⚠️ Очистка старых версий не удалась для {file.name}: {e}')
         if i > 0 and i % gc_interval == 0: gc.collect()
-    if show_progress and total > 0: log(f'  ✅ Completed {total} files')
+    if show_progress and total > 0: log(f'  ✅ Готово: {total} файлов')
     if recurse:
         for i in range(folder.dataFolders.count):
             if exiter.check(): return counter
@@ -850,8 +850,8 @@ def visit_folder(ctx, folder, cache, recurse=True):
                 name = "unknown"
                 try: name = folder.dataFolders.item(i).name
                 except: pass
-                log(f'  ❌❌❌ CRITICAL: Failed to access "{name}": {e}')
-                log(f'  ⚠️ ALL FILES IN THIS FOLDER WERE SKIPPED!')
+                log(f'  ❌❌❌ КРИТИЧНО: не удалось получить доступ к «{name}»: {e}')
+                log(f'  ⚠️ ВСЕ ФАЙЛЫ В ЭТОЙ ПАПКЕ ПРОПУЩЕНЫ!')
                 skipped_folders.append(f'📁 "{fp}/{name}"')
                 folder_errors.append(f'❌ {fp}/{name}: {str(e)}')
                 counter.errored += 1
@@ -890,80 +890,80 @@ def check_orphans(ctx):
     global orphan_files, orphan_dirs
     orphan_files, orphan_dirs = find_orphans(ctx.folder, visited_dirs, expected_paths, orphan_file_exts)
     log('')
-    log('🧹 ORPHAN CHECK (backup artifacts without a cloud counterpart):')
+    log('🧹 ПРОВЕРКА СИРОТ (артефакты бэкапа без двойника в облаке):')
     if orphan_files or orphan_dirs:
-        log(f'   ⚠️ {len(orphan_files)} orphan file(s), {len(orphan_dirs)} orphan version folder(s) — '
-            f'model deleted/renamed in Fusion, or an old version this run does not produce:')
+        log(f'   ⚠️ Сирот: {len(orphan_files)} файл(ов), {len(orphan_dirs)} папок версий — '
+            f'модель удалена/переименована в Fusion, либо старая версия, которую этот прогон не создаёт:')
         for f in orphan_files[:20]: log(f'   ⚠️ {f}')
-        if len(orphan_files) > 20: log(f'   ... and {len(orphan_files)-20} more')
+        if len(orphan_files) > 20: log(f'   ... и ещё {len(orphan_files)-20}')
         for d in orphan_dirs[:20]: log(f'   ⚠️ {d}/')
-        if len(orphan_dirs) > 20: log(f'   ... and {len(orphan_dirs)-20} more')
+        if len(orphan_dirs) > 20: log(f'   ... и ещё {len(orphan_dirs)-20}')
     else:
-        log('   ✅ No orphans found.')
+        log('   ✅ Сирот не найдено.')
 
 # ==================== ВЕРИФИКАЦИЯ ====================
 def verify_export(ctx, counter):
     global total_files_in_fusion, processed_files, skipped_files, skipped_folders, file_errors, folder_errors, count_folder_errors
     log('')
     log('=' * 80)
-    log('🔍 VERIFYING EXPORT INTEGRITY...')
+    log('🔍 ПРОВЕРКА ЦЕЛОСТНОСТИ ЭКСПОРТА...')
     log('=' * 80)
     expected = total_files_in_fusion
     actual = processed_files
     export_errors = counter.errored > 0 or skipped_files or skipped_folders or file_errors or folder_errors
     count_warnings = bool(count_folder_errors)
     log('')
-    log('📊 SUMMARY:')
-    log(f'   Expected: {expected}')
-    log(f'   Processed: {actual}')
-    log(f'   Skipped: {max(expected - actual, 0)}')
+    log('📊 ИТОГИ:')
+    log(f'   Ожидалось: {expected}')
+    log(f'   Обработано: {actual}')
+    log(f'   Пропущено: {max(expected - actual, 0)}')
     if actual > expected and count_warnings:
-        log(f'   Note: {actual - expected} file(s) were processed after a pre-scan access warning.')
-    log(f'   Exported: {len(exported_files)}')
-    log(f'   Errors: {counter.errored}')
+        log(f'   Примечание: {actual - expected} файл(ов) обработано после предупреждения доступа при предскане.')
+    log(f'   Экспортировано: {len(exported_files)}')
+    log(f'   Ошибок: {counter.errored}')
     check_orphans(ctx)
     log('')
     log('=' * 80)
     if export_errors:
-        log('⚠️⚠️⚠️ WARNING: ERRORS DETECTED!')
+        log('⚠️⚠️⚠️ ВНИМАНИЕ: ОБНАРУЖЕНЫ ОШИБКИ!')
         if count_warnings:
-            log('📋 PRE-SCAN WARNINGS:')
+            log('📋 ПРЕДУПРЕЖДЕНИЯ ПРЕДСКАНА:')
             for f in count_folder_errors[:20]: log(f'   ⚠️ {f}')
-            if len(count_folder_errors) > 20: log(f'   ... and {len(count_folder_errors)-20} more')
+            if len(count_folder_errors) > 20: log(f'   ... и ещё {len(count_folder_errors)-20}')
         if skipped_folders:
-            log('📁 ENTIRE FOLDERS SKIPPED:')
+            log('📁 ПРОПУЩЕНЫ ЦЕЛЫЕ ПАПКИ:')
             for f in skipped_folders: log(f'   ❌ {f}')
         if skipped_files:
-            log(f'📄 FILES SKIPPED ({len(skipped_files)}):')
+            log(f'📄 ПРОПУЩЕННЫЕ ФАЙЛЫ ({len(skipped_files)}):')
             for f in skipped_files[:20]: log(f'   ⚠️ {f}')
-            if len(skipped_files) > 20: log(f'   ... and {len(skipped_files)-20} more')
-        log('🚨 Your backup is INCOMPLETE! Do NOT delete old backup!')
-        log('🚨 Check skipped items in Fusion 360 and run again.')
+            if len(skipped_files) > 20: log(f'   ... и ещё {len(skipped_files)-20}')
+        log('🚨 Резервная копия НЕПОЛНАЯ! НЕ удаляй старую копию!')
+        log('🚨 Проверь пропущенные элементы в Fusion 360 и запусти снова.')
         report = ctx.folder / 'EXPORT_ERROR_REPORT.txt'
         with open(report, 'w', encoding='utf-8') as f:
-            f.write(f'EXPORT ERROR REPORT\n{datetime.now()}\n{"="*80}\n')
-            f.write(f'Expected: {expected}, Processed: {actual}, Skipped: {max(expected-actual, 0)}\n\n')
+            f.write(f'ОТЧЁТ ОБ ОШИБКАХ ЭКСПОРТА\n{datetime.now()}\n{"="*80}\n')
+            f.write(f'Ожидалось: {expected}, Обработано: {actual}, Пропущено: {max(expected-actual, 0)}\n\n')
             if count_folder_errors:
-                f.write('PRE-SCAN WARNINGS:\n')
+                f.write('ПРЕДУПРЕЖДЕНИЯ ПРЕДСКАНА:\n')
                 for item in count_folder_errors[:50]: f.write(f'{item}\n')
             if skipped_folders:
-                f.write('FOLDERS SKIPPED:\n')
+                f.write('ПРОПУЩЕННЫЕ ПАПКИ:\n')
                 for item in skipped_folders: f.write(f'{item}\n')
             if skipped_files:
-                f.write('\nFILES SKIPPED:\n')
+                f.write('\nПРОПУЩЕННЫЕ ФАЙЛЫ:\n')
                 for item in skipped_files[:50]: f.write(f'{item}\n')
             if file_errors:
-                f.write('\nFILE ERRORS:\n')
+                f.write('\nОШИБКИ ФАЙЛОВ:\n')
                 for item in file_errors[:50]: f.write(f'{item}\n')
         return False
     else:
         if count_warnings:
-            log('📋 PRE-SCAN WARNINGS:')
+            log('📋 ПРЕДУПРЕЖДЕНИЯ ПРЕДСКАНА:')
             for f in count_folder_errors[:20]: log(f'   ⚠️ {f}')
-            if len(count_folder_errors) > 20: log(f'   ... and {len(count_folder_errors)-20} more')
-            log('ℹ️ Pre-scan count was approximate, but export completed without file skips or errors.')
-        log('✅✅✅ ALL FILES PROCESSED SUCCESSFULLY!')
-        log('✅ Backup is COMPLETE!')
+            if len(count_folder_errors) > 20: log(f'   ... и ещё {len(count_folder_errors)-20}')
+            log('ℹ️ Предскан дал примерный счёт, но экспорт прошёл без пропусков и ошибок.')
+        log('✅✅✅ ВСЕ ФАЙЛЫ ОБРАБОТАНЫ УСПЕШНО!')
+        log('✅ Резервная копия ПОЛНАЯ!')
         return True
 
 # ==================== MAIN ====================
@@ -974,20 +974,20 @@ def main(ctx):
     orphan_file_exts.clear(); orphan_file_exts.update(ORPHAN_FILE_EXTS)
     init_directory(ctx.folder)
     init_logging(ctx.folder)
-    log('📊 Counting files...')
+    log('📊 Подсчёт файлов...')
     total_files_in_fusion = count_total_files(ctx)
-    log(f'📊 Total files: {total_files_in_fusion}')
+    log(f'📊 Всего файлов: {total_files_in_fusion}')
     log_run_config(ctx)
     cache = load_cache(ctx)
-    if cache is None: cache = set(); log('📦 Creating new cache')
+    if cache is None: cache = set(); log('📦 Создание нового кэша')
     use_cache = True
     if cache_auto_detect and cache is not None:
         try:
             total = total_files_in_fusion
             if total > 0 and len(cache) >= total * 0.9:
-                log(f'🔍 Cache has {len(cache)} of ~{total}, keeping cache enabled')
+                log(f'🔍 В кэше {len(cache)} из ~{total} — кэш оставлен включённым')
         except Exception as e:
-            log(f'⚠️ Cache auto-detect skipped: {e}')
+            log(f'⚠️ Автопроверка кэша пропущена: {e}')
     counter = Counter()
     try:
         if ctx.use_active_folder:
@@ -1006,7 +1006,7 @@ def main(ctx):
                         if f.id in fids:
                             counter += visit_folder(ctx, f, cache if use_cache else None)
     except Exception as e:
-        log(f'❌ Fatal error: {e}'); log(traceback.format_exc()); counter.errored += 1
+        log(f'❌ Фатальная ошибка: {e}'); log(traceback.format_exc()); counter.errored += 1
     if use_cache and cache is not None: save_cache(ctx, cache)
     verify_export(ctx, counter)
     return counter
@@ -1064,34 +1064,34 @@ class ExporterCommandCreatedEventHandler(adsk.core.CommandCreatedEventHandler):
             handlers.extend([onExecute, onDestroy, onInputChanged])
             inputs = cmd.commandInputs
             last_settings = load_last_settings()
-            inputs.addStringValueInput(I.directory, 'Directory', last_settings.get(I.directory, str(Path.home() / 'Desktop/Fusion360Export')))
-            drop = inputs.addDropDownCommandInput(I.file_types, 'Export Types', adsk.core.DropDownStyles.CheckBoxDropDownStyle)
+            inputs.addStringValueInput(I.directory, 'Папка для экспорта', last_settings.get(I.directory, str(Path.home() / 'Desktop/Fusion360Export')))
+            drop = inputs.addDropDownCommandInput(I.file_types, 'Форматы экспорта', adsk.core.DropDownStyles.CheckBoxDropDownStyle)
             for fmt in Format: drop.listItems.add(fmt.value, fmt.value in last_settings.get(I.file_types, DEFAULT_SELECTED_FORMATS))
             use_active = last_settings.get(I.use_active_folder, False)
-            inputs.addBoolValueInput(I.use_active_folder, 'Download Open Folder', True, '', use_active)
+            inputs.addBoolValueInput(I.use_active_folder, 'Экспортировать открытую папку', True, '', use_active)
             show_folders = last_settings.get(I.show_folders, False)
-            inputs.addBoolValueInput(I.show_folders, 'Show Project Folders', True, '', show_folders)
+            inputs.addBoolValueInput(I.show_folders, 'Показывать папки проектов', True, '', show_folders)
             inputs.itemById(I.show_folders).isEnabled = not use_active
-            drop = inputs.addDropDownCommandInput(I.projects, 'Export Projects', adsk.core.DropDownStyles.CheckBoxDropDownStyle)
+            drop = inputs.addDropDownCommandInput(I.projects, 'Проекты для экспорта', adsk.core.DropDownStyles.CheckBoxDropDownStyle)
             populate_data_projects_list(drop, show_folders=show_folders, selected=last_settings.get(I.projects))
             inputs.itemById(I.projects).isEnabled = not use_active
             unhide_all = last_settings.get(I.unhide_all, UnhideAll.YES.value)
             if isinstance(unhide_all, bool):
                 # settings saved before the 3-way choice stored a bool
                 unhide_all = UnhideAll.YES.value if unhide_all else UnhideAll.NO.value
-            drop = inputs.addDropDownCommandInput(I.unhide_all, 'Unhide All Bodies', adsk.core.DropDownStyles.TextListDropDownStyle)
+            drop = inputs.addDropDownCommandInput(I.unhide_all, 'Снятие скрытия со всех тел', adsk.core.DropDownStyles.TextListDropDownStyle)
             for mode, label in UNHIDE_ALL_CHOICES:
                 drop.listItems.add(label, mode.value == unhide_all)
-            group = inputs.addGroupCommandInput('group_versions', 'Versions')
-            group.children.addIntegerSpinnerCommandInput(I.version_count, 'Number of Previous Versions', 0, 2**16-1, 1, last_settings.get(I.version_count, 0))
-            group.children.addBoolValueInput(I.all_versions, 'Save ALL Versions', True, '', last_settings.get(I.all_versions, False))
+            group = inputs.addGroupCommandInput('group_versions', 'Версии')
+            group.children.addIntegerSpinnerCommandInput(I.version_count, 'Число предыдущих версий', 0, 2**16-1, 1, last_settings.get(I.version_count, 0))
+            group.children.addBoolValueInput(I.all_versions, 'Сохранять ВСЕ версии', True, '', last_settings.get(I.all_versions, False))
             inputs.itemById(I.version_count).isEnabled = not last_settings.get(I.all_versions, False)
-            inputs.addBoolValueInput(I.save_sketches, 'Save Sketches as DXF', True, '', last_settings.get(I.save_sketches, False))
-            inputs.addBoolValueInput(I.save_mesh_bodies, 'Save Mesh Bodies as STL', True, '', last_settings.get(I.save_mesh_bodies, False))
-            inputs.addBoolValueInput(I.subfolder_per_model, 'Subfolder Per Model', True, '', last_settings.get(I.subfolder_per_model, False))
-            inputs.addBoolValueInput(I.delete_old_versions, 'Delete Old Versions', True, '', last_settings.get(I.delete_old_versions, True))
-            inputs.addBoolValueInput(I.version_separator_is_space, 'Version Separator is Space', True, '', last_settings.get(I.version_separator_is_space, VERSION_SEPARATOR == ' '))
-            inputs.addBoolValueInput(I.export_non_design_files, 'Export Non-Design Files', True, '', last_settings.get(I.export_non_design_files, False))
+            inputs.addBoolValueInput(I.save_sketches, 'Сохранять эскизы как DXF', True, '', last_settings.get(I.save_sketches, False))
+            inputs.addBoolValueInput(I.save_mesh_bodies, 'Сохранять тела-сетки как STL', True, '', last_settings.get(I.save_mesh_bodies, False))
+            inputs.addBoolValueInput(I.subfolder_per_model, 'Отдельная подпапка на модель', True, '', last_settings.get(I.subfolder_per_model, False))
+            inputs.addBoolValueInput(I.delete_old_versions, 'Удалять старые версии', True, '', last_settings.get(I.delete_old_versions, True))
+            inputs.addBoolValueInput(I.version_separator_is_space, 'Разделитель версии — пробел', True, '', last_settings.get(I.version_separator_is_space, VERSION_SEPARATOR == ' '))
+            inputs.addBoolValueInput(I.export_non_design_files, 'Экспортировать не-дизайн файлы', True, '', last_settings.get(I.export_non_design_files, False))
         except: message_box_traceback()
 
 class ExporterCommandDestroyHandler(adsk.core.CommandEventHandler):
@@ -1117,22 +1117,22 @@ def run_main(ctx):
         has_errors = counter.errored > 0 or skipped_files or skipped_folders
         orphan_info = ''
         if orphan_files or orphan_dirs:
-            orphan_info = f'\n🧹 Orphans: {len(orphan_files)} file(s), {len(orphan_dirs)} version folder(s)'
+            orphan_info = f'\n🧹 Сироты: {len(orphan_files)} файл(ов), {len(orphan_dirs)} папок версий'
             for f in orphan_files[:10]: orphan_info += f'\n  ⚠️ {os.path.relpath(f, ctx.folder)}'
-            if len(orphan_files) > 10: orphan_info += f'\n  ... and {len(orphan_files)-10} more'
+            if len(orphan_files) > 10: orphan_info += f'\n  ... и ещё {len(orphan_files)-10}'
             for d in orphan_dirs[:10]: orphan_info += f'\n  ⚠️ {os.path.relpath(d, ctx.folder)}/'
-            if len(orphan_dirs) > 10: orphan_info += f'\n  ... and {len(orphan_dirs)-10} more'
+            if len(orphan_dirs) > 10: orphan_info += f'\n  ... и ещё {len(orphan_dirs)-10}'
         if has_errors:
-            summary = f'⚠️ EXPORT WITH ERRORS!\nTime: {elapsed:.1f}s ({elapsed/60:.1f}m)\nSaved: {counter.saved}\nSkipped: {counter.skipped}\nErrors: {counter.errored}\nSkipped folders: {len(skipped_folders)}\nDO NOT DELETE OLD BACKUP!' + orphan_info + f'\nLog: {log_file}'
+            summary = f'⚠️ ЭКСПОРТ С ОШИБКАМИ!\nВремя: {elapsed:.1f}s ({elapsed/60:.1f}m)\nСохранено: {counter.saved}\nПропущено: {counter.skipped}\nОшибок: {counter.errored}\nПропущено папок: {len(skipped_folders)}\nНЕ УДАЛЯЙ СТАРУЮ КОПИЮ!' + orphan_info + f'\nЛог: {log_file}'
             log(summary)
-            adsk.core.Application.get().userInterface.messageBox(summary, '⚠️ WARNING')
+            adsk.core.Application.get().userInterface.messageBox(summary, '⚠️ Внимание')
         else:
-            summary = f'✅ EXPORT COMPLETE!\nTime: {elapsed:.1f}s ({elapsed/60:.1f}m)\nSaved: {counter.saved}\nSkipped: {counter.skipped}\nErrors: {counter.errored}\nBACKUP IS COMPLETE!' + orphan_info + f'\nLog: {log_file}'
+            summary = f'✅ ЭКСПОРТ ЗАВЕРШЁН!\nВремя: {elapsed:.1f}s ({elapsed/60:.1f}m)\nСохранено: {counter.saved}\nПропущено: {counter.skipped}\nОшибок: {counter.errored}\nРЕЗЕРВНАЯ КОПИЯ ПОЛНАЯ!' + orphan_info + f'\nЛог: {log_file}'
             log(summary)
-            adsk.core.Application.get().userInterface.messageBox(summary, '✅ Success')
+            adsk.core.Application.get().userInterface.messageBox(summary, '✅ Успех')
     except:
         tb = traceback.format_exc()
-        adsk.core.Application.get().userInterface.messageBox(f'❌ Fatal error!\nLog: {log_file}\n\n{tb}')
+        adsk.core.Application.get().userInterface.messageBox(f'❌ Фатальная ошибка!\nЛог: {log_file}\n\n{tb}')
     finally:
         if log_fh: log_fh.close()
 
@@ -1188,8 +1188,8 @@ def run(context):
 
         cmd_def = cmd_defs.addButtonDefinition(
             CMD_DEF_ID,
-            'Export all the things',
-            'Tooltip',
+            'Экспортировать всё',
+            'Массовый экспорт всех файлов из облака Fusion в резервную копию',
         )
 
         cmd_created = ExporterCommandCreatedEventHandler()
@@ -1201,5 +1201,5 @@ def run(context):
         adsk.autoTerminate(False)
     except:
         if ui:
-            ui.messageBox('Failed:\n{}'.format(traceback.format_exc()))
+            ui.messageBox('Ошибка:\n{}'.format(traceback.format_exc()))
            

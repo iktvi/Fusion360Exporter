@@ -79,7 +79,11 @@ In some ways this is an export and in others, it is more of a sync, since it won
 
 It will create a log file at `<export_directory>/<timestamp>.txt` that should have some more info if things go wrong.
 
-After the run completes, an **orphan check** reports backup artifacts that no longer have a counterpart in the cloud: files matching this script's own naming pattern (`<name>_v<N>.<ext>` with known export extensions, including the `_all_bodies` suffix) or `<name>_v<N>/` sketch/STL version folders, found inside folders visited during the run but not produced or verified by it — typically a model that was deleted or renamed in Fusion while its export stayed behind. Orphans are listed in the log (`ORPHAN CHECK` section) and in the final summary window (relative paths, up to 10 of each), but never deleted. Folders that were not visited this run (eg a partial project selection) and files outside the naming pattern are ignored — same rule as Delete Old Versions.
+# Language
+
+The plugin UI, progress log, error report, and final summary window are in Russian. Russian model, sketch, and body names work fine: `sanitize_filename` only replaces characters Windows forbids in file names (`: \ / * ? < > | "`) with spaces, appending a short hash so two names that differ only in those characters stay distinct. Everything else — Cyrillic, «ёлочки», commas, dots — is kept as-is (`Деталь_v3.f3d`, `Втулка.с насечками_v5.f3d`). Settings are stored under stable `I.*` keys, so old `last_settings.json` files keep loading.
+
+After the run completes, an **orphan check** reports backup artifacts that no longer have a counterpart in the cloud: files matching this script's own naming pattern (`<name>_v<N>.<ext>` with known export extensions, including the `_all_bodies` suffix) or `<name>_v<N>/` sketch/STL version folders, found inside folders visited during the run but not produced or verified by it — typically a model that was deleted or renamed in Fusion while its export stayed behind. Orphans are listed in the log (`ПРОВЕРКА СИРОТ` section) and in the final summary window (relative paths, up to 10 of each), but never deleted. Folders that were not visited this run (eg a partial project selection) and files outside the naming pattern are ignored — same rule as Delete Old Versions.
 
 # File Time
 
