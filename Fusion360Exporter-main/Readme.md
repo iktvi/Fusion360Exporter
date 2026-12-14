@@ -6,7 +6,7 @@ This is a Fusion 360 Script to bulk export your files. Can export:
 
 # Installation
 
-1) Download this repo and unzip it somewhere.
+1) Download this repo — or just the `Fusion360Exporter-main.zip` asset from the [releases page](https://github.com/iktvi/Fusion360Exporter/releases) — and unzip it somewhere.
 2) In Fusion, goto UTILITIES > ADD-INS > Scripts and Add-Ins (or just hit Shift+S)
    * UTILITIES was previously known as TOOLS
 3) Next to "My Scripts", hit the green plus icon
@@ -17,7 +17,9 @@ or see the [offical docs](https://www.autodesk.com/support/technical/article/caa
 
 # Versions
 
-Released versions are tagged with `YYYYMMDD.N` and can be found in the [tags page](https://github.com/aconz2/Fusion360Exporter/tags)
+This fork versions its own releases as `0.1`, `0.2`, ... — see the [releases page](https://github.com/iktvi/Fusion360Exporter/releases); every release attaches a ready-to-deploy `Fusion360Exporter-main.zip`.
+
+The fork is based on upstream [aconz2/Fusion360Exporter](https://github.com/aconz2/Fusion360Exporter) `20251223.1`; upstream tags its versions with `YYYYMMDD.N` ([tags page](https://github.com/aconz2/Fusion360Exporter/tags)).
 
 # Usage
 
