@@ -15,9 +15,9 @@ This is a Fusion 360 Script to bulk export your files. Can export:
 
 or see the [offical docs](https://www.autodesk.com/support/technical/article/caas/sfdcarticles/sfdcarticles/How-to-install-an-ADD-IN-and-Script-in-Fusion-360.html) though they recommend copying the folder into the scripts directory and restarting which seems more complicated to me.
 
-# Versions
+# Fork Versions
 
-This fork versions its own releases as `0.1`, `0.2`, ... — see the [releases page](https://github.com/iktvi/Fusion360Exporter/releases); every release attaches a ready-to-deploy `Fusion360Exporter-main.zip`.
+This fork versions its own releases as `0.X.Y`: the last digit marks small changes and fixes (`0.1.1`, `0.1.2`, ...), the middle digit marks new features (`0.2`, `0.3`, ...) — see the [releases page](https://github.com/iktvi/Fusion360Exporter/releases); every release attaches a ready-to-deploy `Fusion360Exporter-main.zip`.
 
 The fork is based on upstream [aconz2/Fusion360Exporter](https://github.com/aconz2/Fusion360Exporter) `20251223.1`; upstream tags its versions with `YYYYMMDD.N` ([tags page](https://github.com/aconz2/Fusion360Exporter/tags)).
 
